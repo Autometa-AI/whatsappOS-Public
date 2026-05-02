@@ -1,0 +1,22 @@
+# OS / editor
+.DS_Store
+*.swp
+.vscode/
+.idea/
+
+# Secrets (defensive — no secrets should ever live in this docs repo)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+credentials.json
+
+# Build artifacts (when engineers add code later)
+node_modules/
+dist/
+build/
+.next/
+.turbo/
+bun.lockb
+*.log
