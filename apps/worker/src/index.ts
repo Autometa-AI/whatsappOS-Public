@@ -2,7 +2,9 @@ import * as Sentry from "@sentry/bun";
 import { createDb } from "@whatsappos/db";
 import { createLogger, getEnv } from "@whatsappos/shared";
 import { startInboundWorker } from "./workers/inbound";
+import { startListingStatusRunner } from "./workers/listing-status";
 import { startPendingRecoveryRunner } from "./workers/pending-recovery";
+import { startViewingTimeoutRunner } from "./workers/viewing-timeout";
 
 const env = getEnv();
 
@@ -42,12 +44,24 @@ if (import.meta.main) {
     log,
     intervalMs: 60_000,
   });
+  const stopViewingTimeout = startViewingTimeoutRunner({
+    db,
+    log,
+    intervalMs: 60_000,
+  });
+  const stopListingStatus = startListingStatusRunner({
+    db,
+    log,
+    intervalMs: 60_000,
+  });
 
   log.info("worker booted", { nodeEnv: env.NODE_ENV });
 
   const shutdown = async (signal: string) => {
     log.info("worker shutdown initiated", { signal });
     stopRecovery();
+    stopViewingTimeout();
+    stopListingStatus();
     await inboundWorker.close();
     process.exit(0);
   };
