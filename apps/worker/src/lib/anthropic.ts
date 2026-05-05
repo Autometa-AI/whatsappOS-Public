@@ -1,8 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
+import type {
+  Message,
+  MessageCreateParamsNonStreaming,
+} from "@anthropic-ai/sdk/resources/messages";
 import { type Logger, getEnv } from "@whatsappos/shared";
 
-export type AnthropicMessage = Awaited<ReturnType<Anthropic["messages"]["create"]>>;
+export type AnthropicMessage = Message;
 
 export interface CallAnthropicOptions {
   /** Max retries on retryable failures (429, 529, 5xx, network). Default 3. */
@@ -69,7 +72,11 @@ export async function callAnthropicWithRetry(
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      return await client.messages.create(params, { signal: opts.signal });
+      // The SDK's overload returns a union (Stream | Message); the non-streaming
+      // params guarantee Message, but TS can't see it through the overload.
+      return (await client.messages.create(params, {
+        signal: opts.signal,
+      })) as Message;
     } catch (err) {
       lastErr = err;
       if (attempt === maxRetries || !isRetryable(err)) {

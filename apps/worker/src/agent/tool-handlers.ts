@@ -44,7 +44,24 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
         ${transaction}
       )`,
     )) as unknown as Array<Record<string, unknown>>;
-    return { listings: rows };
+    // Normalize snake_case RPC output to the camelCase the rest of the
+    // codebase expects (run.ts reads priceAed, post-checks reads sqft, etc).
+    const listings = rows.map((r) => ({
+      id: String(r.id),
+      ref_no: r.ref_no,
+      title: r.title,
+      area: r.area,
+      building: r.building,
+      bedrooms: r.bedrooms,
+      bathrooms: r.bathrooms,
+      sqft: r.sqft == null ? null : Number(r.sqft),
+      priceAed: r.price_aed == null ? null : Number(r.price_aed),
+      transaction: r.transaction,
+      status: r.status,
+      description: r.description,
+      match_score: r.match_score,
+    }));
+    return { listings };
   },
 
   get_listing_details: async (input, ctx) => {

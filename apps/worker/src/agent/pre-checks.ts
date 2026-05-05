@@ -1,0 +1,154 @@
+import { type Database, brokerages, conversations, leads, sql } from "@whatsappos/db";
+import type { AgentContext, Logger, PreCheckResult } from "@whatsappos/shared";
+import { classifyInjection, classifyNegotiation, classifySpam } from "./classifiers";
+
+/**
+ * The 9-step pre-check chain per product-design.md §2:
+ *   1. STOP keyword (regex)
+ *   2. opted_out flag
+ *   3. ai_paused flag
+ *   4. spam classifier (Haiku)
+ *   5. consent gate routing  -- handled in consent.ts (the run loop calls
+ *      this BEFORE pre-checks for new conversations; pre-checks short
+ *      circuits if current_step is awaiting_consent so that consent.ts
+ *      can take over).
+ *   6. HUMAN keyword (regex)
+ *   7. current_handler != 'ai'
+ *   8. negotiation/out-of-scope (Haiku)
+ *   9. prompt injection (Haiku)
+ *
+ * First match wins; subsequent steps are skipped. The result tells the
+ * orchestrator whether to short-circuit and which template to send (if any).
+ */
+
+// English/Arabic/Hindi opt-out keywords. Match as whole words (case-insensitive).
+const STOP_REGEX = /\b(stop|unsubscribe|opt[\s-]?out|cancel|توقف|إلغاء|بند|बंद|रोको)\b/i;
+
+// HUMAN keywords across the same languages.
+const HUMAN_REGEX = /\b(human|agent|real\s*person|person|إنسان|بشري|वकील|असली\s*बंदा|इंसान)\b/i;
+
+export interface PreChecksArgs {
+  ctx: AgentContext;
+  inboundBody: string;
+  db: Database;
+  log: Logger;
+}
+
+export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult> {
+  const { ctx, inboundBody, db, log } = args;
+
+  // Step 1: STOP keyword
+  if (STOP_REGEX.test(inboundBody)) {
+    await markOptedOut(db, ctx.leadId, "stop_keyword");
+    log.info("pre-check stop keyword", { conversation_id: ctx.conversationId });
+    return { shortCircuit: true, reason: "stop", replyTemplateKey: "opt_out_ack" };
+  }
+
+  // Step 2: lead opted out (handled separately for analytics; STOP also flips
+  // this, but a lead might also be flipped manually).
+  const leadRow = await db
+    .select({ optedOut: leads.optedOut })
+    .from(leads)
+    .where(sql`${leads.id} = ${ctx.leadId}`)
+    .limit(1);
+  if (leadRow[0]?.optedOut) {
+    log.info("pre-check opted out", { conversation_id: ctx.conversationId });
+    return { shortCircuit: true, reason: "opted_out" };
+  }
+
+  // Step 3: brokerage AI paused
+  const brokerageRow = await db
+    .select({ aiPaused: brokerages.aiPaused })
+    .from(brokerages)
+    .where(sql`${brokerages.id} = ${ctx.brokerageId}`)
+    .limit(1);
+  if (brokerageRow[0]?.aiPaused) {
+    log.info("pre-check ai paused", { conversation_id: ctx.conversationId });
+    return { shortCircuit: true, reason: "ai_paused" };
+  }
+
+  // Step 4: spam classifier
+  const spam = await classifySpam(inboundBody, { log });
+  if (spam.spam) {
+    await db
+      .update(conversations)
+      .set({ state: "spam" })
+      .where(sql`${conversations.id} = ${ctx.conversationId}`);
+    log.info("pre-check spam", {
+      conversation_id: ctx.conversationId,
+      kind: spam.kind,
+    });
+    return { shortCircuit: true, reason: "spam" };
+  }
+
+  // Step 5: consent gate is handled in consent.ts BEFORE pre-checks for
+  // conversations whose current_step is awaiting_consent. If we got here
+  // and current_step is still awaiting_consent, the orchestrator will route
+  // to consent.ts directly. This step is essentially a no-op marker.
+  if (ctx.currentStep === "awaiting_consent") {
+    return { shortCircuit: true, reason: "consent_pending" };
+  }
+
+  // Step 6: HUMAN keyword
+  if (HUMAN_REGEX.test(inboundBody)) {
+    await escalateConversation(db, ctx.conversationId, ctx.leadId);
+    log.info("pre-check human keyword", { conversation_id: ctx.conversationId });
+    return { shortCircuit: true, reason: "human_keyword", replyTemplateKey: "human_handoff_ack" };
+  }
+
+  // Step 7: handler != 'ai'
+  if (ctx.currentHandler !== "ai" && ctx.currentHandler !== "none") {
+    log.info("pre-check handler not ai", {
+      conversation_id: ctx.conversationId,
+      handler: ctx.currentHandler,
+    });
+    return { shortCircuit: true, reason: "handler_not_ai" };
+  }
+
+  // Step 8: negotiation / out-of-scope
+  const neg = await classifyNegotiation(inboundBody, { log });
+  if (neg.category !== "ok") {
+    await escalateConversation(db, ctx.conversationId, ctx.leadId);
+    log.info("pre-check escalation category", {
+      conversation_id: ctx.conversationId,
+      category: neg.category,
+    });
+    return {
+      shortCircuit: true,
+      reason: "negotiation",
+      replyTemplateKey: "human_handoff_ack",
+    };
+  }
+
+  // Step 9: prompt injection
+  const inj = await classifyInjection(inboundBody, { log });
+  if (inj.injection) {
+    log.warn("pre-check injection attempt", { conversation_id: ctx.conversationId });
+    return {
+      shortCircuit: true,
+      reason: "prompt_injection",
+      replyTemplateKey: "human_handoff_ack",
+    };
+  }
+
+  return { shortCircuit: false };
+}
+
+async function markOptedOut(db: Database, leadId: string, _reason: string): Promise<void> {
+  await db.update(leads).set({ optedOut: true }).where(sql`${leads.id} = ${leadId}`);
+}
+
+async function escalateConversation(
+  db: Database,
+  conversationId: string,
+  leadId: string,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`UPDATE conversations
+          SET current_handler = 'escalated', state = 'escalated', updated_at = now()
+          WHERE id = ${conversationId}::uuid`,
+    );
+    await tx.execute(sql`UPDATE leads SET escalated = true WHERE id = ${leadId}::uuid`);
+  });
+}

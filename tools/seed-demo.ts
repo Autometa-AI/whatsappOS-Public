@@ -12,7 +12,7 @@
  * with Sai and land in stage 2.
  */
 import { createDb, sql } from "@whatsappos/db";
-import { agents, brokerages, listings } from "@whatsappos/db/schema";
+import { agents, brokerages, listings, messageTemplates } from "@whatsappos/db/schema";
 import { createLogger, getEnv } from "@whatsappos/shared";
 
 const env = getEnv();
@@ -203,6 +203,81 @@ async function main() {
     ])
     .onConflictDoNothing({ target: listings.id });
 
+  log.info("seeding 13 message templates with PLACEHOLDER copy");
+  // PLACEHOLDER copy — Sai will replace with real wording via SQL update.
+  // The keys come from product-design.md §3.
+  const placeholderTemplates: Array<{ key: string; body: string }> = [
+    {
+      key: "welcome_consent_gate",
+      body: "[PLACEHOLDER welcome_consent_gate] Hi! This is Dubai Sky Realty. Quick check: would you like our AI receptionist to help, or wait for a human agent?\n\nReply 1 = AI\nReply 2 = HUMAN\n\nReply STOP at any time to opt out.",
+    },
+    {
+      key: "welcome_consent_gate_short",
+      body: "[PLACEHOLDER welcome_consent_gate_short] Quick check — reply 1 for AI or 2 for HUMAN.",
+    },
+    {
+      key: "opt_out_ack",
+      body: "[PLACEHOLDER opt_out_ack] You're opted out. We won't message you again from this number.",
+    },
+    {
+      key: "human_handoff_ack",
+      body: "[PLACEHOLDER human_handoff_ack] Got it — a human agent will be in touch shortly.",
+    },
+    {
+      key: "viewing_proposed",
+      body: "[PLACEHOLDER viewing_proposed] I've asked {{agent_name}} to confirm the viewing. You'll hear back shortly.",
+    },
+    {
+      key: "viewing_confirmed",
+      body: "[PLACEHOLDER viewing_confirmed] {{agent_name}} confirmed: {{listing_title}} on {{scheduled_at}}.",
+    },
+    {
+      key: "viewing_cancelled_by_lead",
+      body: "[PLACEHOLDER viewing_cancelled_by_lead] No problem — viewing cancelled. Want to reschedule?",
+    },
+    {
+      key: "viewing_cancelled_by_agent",
+      body: "[PLACEHOLDER viewing_cancelled_by_agent] {{agent_name}} can't make {{scheduled_at}}. Suggest a new time?",
+    },
+    {
+      key: "listing_status_changed",
+      body: "[PLACEHOLDER listing_status_changed] Quick update — {{listing_title}} is no longer available. Here are similar options.",
+    },
+    {
+      key: "ai_outage_fallback",
+      body: "[PLACEHOLDER ai_outage_fallback] Thanks for reaching out! I'm catching up on a high volume of messages and will respond shortly.",
+    },
+    {
+      key: "after_hours_stamp",
+      body: "[PLACEHOLDER after_hours_stamp] (After-hours — your agent will confirm in the morning.)",
+    },
+    {
+      key: "followup_24h",
+      body: "[PLACEHOLDER followup_24h] Hi again — circling back on the listing you asked about. Still interested?",
+    },
+    {
+      key: "followup_48h",
+      body: "[PLACEHOLDER followup_48h] Following up one more time. Reply STOP to opt out, or let me know if you'd like to schedule a viewing.",
+    },
+  ];
+  await db
+    .insert(messageTemplates)
+    .values(
+      placeholderTemplates.map(({ key, body }) => ({
+        brokerageId: BROKERAGE_ID,
+        templateKey: key,
+        language: "en" as const,
+        body,
+      })),
+    )
+    .onConflictDoNothing({
+      target: [
+        messageTemplates.brokerageId,
+        messageTemplates.templateKey,
+        messageTemplates.language,
+      ],
+    });
+
   // Verify counts
   const [{ count: brokerageCount }] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -217,13 +292,21 @@ async function main() {
     .from(listings)
     .where(sql`${listings.brokerageId} = ${BROKERAGE_ID}`);
 
+  const [{ count: templateCount }] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(messageTemplates)
+    .where(sql`${messageTemplates.brokerageId} = ${BROKERAGE_ID}`);
+
   log.info("seed complete", {
     brokerages: brokerageCount,
     agents: agentCount,
     listings: listingCount,
+    templates: templateCount,
   });
 
-  process.exit(brokerageCount === 1 && agentCount === 3 && listingCount === 5 ? 0 : 1);
+  process.exit(
+    brokerageCount === 1 && agentCount === 3 && listingCount === 5 && templateCount >= 13 ? 0 : 1,
+  );
 }
 
 main().catch((err) => {

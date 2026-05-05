@@ -1,5 +1,8 @@
 import * as Sentry from "@sentry/bun";
+import { createDb } from "@whatsappos/db";
 import { createLogger, getEnv } from "@whatsappos/shared";
+import { startInboundWorker } from "./workers/inbound";
+import { startPendingRecoveryRunner } from "./workers/pending-recovery";
 
 const env = getEnv();
 
@@ -25,5 +28,29 @@ const log = createLogger({
 });
 
 if (import.meta.main) {
-  log.info("worker booted (queues registered in stage 2)", { nodeEnv: env.NODE_ENV });
+  const db = createDb({ connectionString: env.DATABASE_URL, max: 8 });
+
+  const inboundWorker = startInboundWorker({
+    db,
+    log,
+    redisUrl: env.REDIS_URL,
+    concurrency: 4,
+  });
+
+  const stopRecovery = startPendingRecoveryRunner({
+    db,
+    log,
+    intervalMs: 60_000,
+  });
+
+  log.info("worker booted", { nodeEnv: env.NODE_ENV });
+
+  const shutdown = async (signal: string) => {
+    log.info("worker shutdown initiated", { signal });
+    stopRecovery();
+    await inboundWorker.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
