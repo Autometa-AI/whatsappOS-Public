@@ -42,15 +42,18 @@ export function buildSystemPrompt(args: BuildSystemPromptArgs): string {
 
 export interface BuildMessagesArgs {
   ctx: AgentContext;
-  /** The newly arrived inbound — already inserted as a row, but pass its body
-   *  here so the model has it without re-reading the DB. */
-  newInboundBody: string;
 }
 
 /**
- * Builds the messages array for anthropic.messages.create. Includes the
- * prior turns from agent context (excluding the just-arrived inbound, which
- * we tack on as the final user turn).
+ * Builds the messages array for anthropic.messages.create from the agent
+ * context's recent_messages (already in chronological order from the
+ * get_conversation_context RPC). The most recent inbound IS the current
+ * user turn — there's no separate "new inbound" because the webhook has
+ * already inserted it before the agent loop runs.
+ *
+ * For batched debounce inbounds (multiple inbound rows since the last
+ * outbound), they show up as consecutive user turns and get collapsed
+ * by collapseConsecutive into one combined user message.
  */
 export function buildMessages(args: BuildMessagesArgs): Anthropic.Messages.MessageParam[] {
   const turns: Anthropic.Messages.MessageParam[] = [];
@@ -62,7 +65,6 @@ export function buildMessages(args: BuildMessagesArgs): Anthropic.Messages.Messa
       : m.body;
     turns.push({ role, content });
   }
-  turns.push({ role: "user", content: args.newInboundBody });
   return collapseConsecutive(turns);
 }
 

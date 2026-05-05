@@ -1,6 +1,13 @@
 import { type Database, brokerages, conversations, leads, sql } from "@whatsappos/db";
 import type { AgentContext, Logger, PreCheckResult } from "@whatsappos/shared";
-import { classifyInjection, classifyNegotiation, classifySpam } from "./classifiers";
+import { writeAudit } from "../lib/audit";
+import { postToChannel } from "../lib/slack";
+import {
+  classifyDeletionRequest,
+  classifyInjection,
+  classifyNegotiation,
+  classifySpam,
+} from "./classifiers";
 
 /**
  * The 9-step pre-check chain per product-design.md §2:
@@ -131,7 +138,119 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
     };
   }
 
+  // Step 10 (G11 right-to-erasure): deletion request -> queue in #admin
+  // Slack channel for Sai's approval; do NOT auto-delete. Returns silent
+  // so the lead doesn't get an automated reply confirming deletion.
+  const del = await classifyDeletionRequest(inboundBody, { log });
+  if (del.deletion_request) {
+    log.warn("pre-check deletion request detected", {
+      conversation_id: ctx.conversationId,
+    });
+    await queueDeletionForAdminApproval(db, ctx, inboundBody, log);
+    return {
+      shortCircuit: true,
+      reason: "negotiation",
+      replyTemplateKey: "human_handoff_ack",
+    };
+  }
+
   return { shortCircuit: false };
+}
+
+async function queueDeletionForAdminApproval(
+  db: Database,
+  ctx: AgentContext,
+  inboundBody: string,
+  log: Logger,
+): Promise<void> {
+  // Look up the admin channel id and lead phone from the brokerage.
+  const brokerageRows = await db
+    .select({ adminChannelId: brokerages.slackAdminChannelId })
+    .from(brokerages)
+    .where(sql`${brokerages.id} = ${ctx.brokerageId}`)
+    .limit(1);
+  const adminChannelId = brokerageRows[0]?.adminChannelId;
+  const leadRows = await db
+    .select({ phone: leads.phone, name: leads.name })
+    .from(leads)
+    .where(sql`${leads.id} = ${ctx.leadId}`)
+    .limit(1);
+
+  await writeAudit(db, {
+    brokerageId: ctx.brokerageId,
+    eventType: "pii_deletion_requested",
+    actor: "system",
+    targetLeadId: ctx.leadId,
+    targetConversationId: ctx.conversationId,
+    metadata: { excerpt: inboundBody.slice(0, 200) },
+  });
+
+  if (!adminChannelId) {
+    log.warn("deletion request: no admin channel configured", {
+      conversation_id: ctx.conversationId,
+    });
+    return;
+  }
+  try {
+    await postToChannel({
+      channelId: adminChannelId,
+      text: `PII deletion request from ${leadRows[0]?.name ?? "Anonymous"} (${leadRows[0]?.phone ?? "?"})`,
+      blocks: [
+        {
+          type: "header",
+          text: { type: "plain_text", text: "PII deletion request" },
+        },
+        {
+          type: "section",
+          fields: [
+            {
+              type: "mrkdwn",
+              text: `*Lead*\n${leadRows[0]?.name ?? "Anonymous"}\n${leadRows[0]?.phone ?? ""}`,
+            },
+            {
+              type: "mrkdwn",
+              text: `*Excerpt*\n${inboundBody.slice(0, 280)}`,
+            },
+          ],
+        },
+        {
+          type: "actions",
+          block_id: `pii_deletion_${ctx.leadId}`,
+          elements: [
+            {
+              type: "button",
+              style: "primary",
+              text: { type: "plain_text", text: "Approve deletion" },
+              value: ctx.leadId,
+              action_id: `pii_approve:${ctx.leadId}`,
+              confirm: {
+                title: { type: "plain_text", text: "Confirm" },
+                text: {
+                  type: "plain_text",
+                  text: "This anonymizes phone+name and redacts every message body. Cannot be undone.",
+                },
+                confirm: { type: "plain_text", text: "Yes, delete" },
+                deny: { type: "plain_text", text: "Cancel" },
+              },
+            },
+            {
+              type: "button",
+              style: "danger",
+              text: { type: "plain_text", text: "Reject" },
+              value: ctx.leadId,
+              action_id: `pii_reject:${ctx.leadId}`,
+            },
+          ],
+        },
+      ],
+      log,
+    });
+  } catch (err) {
+    log.error("deletion request: slack post failed", {
+      conversation_id: ctx.conversationId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 async function markOptedOut(db: Database, leadId: string, _reason: string): Promise<void> {

@@ -201,6 +201,41 @@ export function createSlackActionRoute(deps: SlackActionRouteDeps): Hono {
       });
     }
 
+    // Right-to-erasure approval flow (Stage 5b).
+    if (kind === "pii_approve" || kind === "pii_reject") {
+      // pii_* actions don't go through the assigned-agent check — they only
+      // require the click to be from someone in the admin Slack channel. The
+      // original signature verification + the action_id-encoded lead_id are
+      // the security boundary.
+      const leadId = action.value ?? viewingId; // we passed the lead id as both
+      if (kind === "pii_reject") {
+        return c.json({
+          replace_original: true,
+          text: `Rejected by ${payload.user.name ?? payload.user.id}.`,
+        });
+      }
+      // pii_approve -> call delete_lead_pii RPC (which writes its own audit row)
+      try {
+        await deps.db.execute(
+          sql`SELECT delete_lead_pii(${leadId}::uuid, ${payload.user.name ?? payload.user.id})`,
+        );
+      } catch (err) {
+        deps.log.error("pii_approve: rpc failed", {
+          lead_id: leadId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+        return c.json({
+          response_type: "ephemeral",
+          replace_original: false,
+          text: "Deletion failed — see worker logs.",
+        });
+      }
+      return c.json({
+        replace_original: true,
+        text: `Approved by ${payload.user.name ?? payload.user.id}. Lead PII redacted.`,
+      });
+    }
+
     if (kind === "viewing_reassign") {
       // Round-robin to next active agent.
       const next = (await deps.db.execute<{ find_round_robin_agent: string | null }>(

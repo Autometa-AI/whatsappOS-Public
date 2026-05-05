@@ -179,6 +179,30 @@ export async function detectLanguage(
   }
 }
 
+// ---------- Right-to-erasure (PII deletion) ----------
+
+const DELETION_PROMPT = `You classify whether a lead is requesting deletion of their personal data (GDPR/right-to-erasure style request).
+Output ONLY a JSON object: {"deletion_request": boolean}
+
+True examples: "delete my data", "remove me from your system", "GDPR right to erasure", "scrub my info", "I want all my data deleted", "احذف بياناتي".
+
+False examples: "stop messaging me" (that's a STOP / opt-out, not a deletion), "delete that last message I sent" (a single-message edit isn't an erasure request), "stop calling me" (a do-not-call request, not a deletion request).`;
+
+export async function classifyDeletionRequest(
+  text: string,
+  opts?: ClassifierOpts,
+): Promise<{ deletion_request: boolean }> {
+  try {
+    const raw = await classify(DELETION_PROMPT, text, opts);
+    return parseJson(raw, { deletion_request: false });
+  } catch (err) {
+    opts?.log?.warn("deletion classifier failed; defaulting to not-a-request", {
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return { deletion_request: false };
+  }
+}
+
 // ---------- Consent gate ----------
 
 const CONSENT_PROMPT = `You classify how a lead responded to a consent welcome message that asked them to choose:

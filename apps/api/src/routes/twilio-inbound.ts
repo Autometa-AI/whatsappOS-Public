@@ -90,6 +90,17 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
       mediaTypes,
     });
 
+    // 8-second multi-message debounce. BullMQ jobId is keyed on the
+    // conversation, so a duplicate enqueue while a delayed job is pending
+    // is a no-op — additional inbounds in the window all get processed in
+    // one agent run via ctx.recentMessages.
+    const DEBOUNCE_MS = 8_000;
+    await deps.db.execute(
+      sql`UPDATE conversations
+          SET inbound_debounce_until = now() + interval '8 seconds'
+          WHERE id = ${conversationId}::uuid`,
+    );
+
     await deps.inboundQueue.add(
       "inbound",
       {
@@ -99,10 +110,8 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
         brokerageId,
       },
       {
-        // Use the message id as a job id so duplicate enqueues are no-ops.
-        jobId: messageId,
-        // Inbound is processed inside the 8s debounce window in the worker.
-        delay: 0,
+        jobId: `conv-${conversationId}`,
+        delay: DEBOUNCE_MS,
         removeOnComplete: 100,
         removeOnFail: 1000,
       },

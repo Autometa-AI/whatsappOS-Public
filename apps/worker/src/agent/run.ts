@@ -1,13 +1,15 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { type Database, brokerages, messages, sql } from "@whatsappos/db";
-import { type AgentResult, type Logger, getEnv } from "@whatsappos/shared";
+import { type Database, brokerages, conversations, messages, sql } from "@whatsappos/db";
+import { type AgentContext, type AgentResult, type Logger, getEnv } from "@whatsappos/shared";
 import { callAnthropicWithRetry } from "../lib/anthropic";
+import { writeAudit } from "../lib/audit";
 import {
   checkDailyAnthropicSpendCap,
   checkPerConversationHourlyCost,
   recordAnthropicCost,
 } from "../lib/cost";
 import { loadAgentContext } from "../lib/db";
+import { captureEvent } from "../lib/posthog";
 import { sendWhatsAppTwoPhase } from "../lib/twilio";
 import { handleConsentGate } from "./consent";
 import { normalizeInbound, persistDetectedLanguage } from "./input-normalize";
@@ -66,12 +68,17 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
     return { kind: "silent", reason: "missing_message" };
   }
 
-  // 3. Normalize
+  // 3. Normalize — Whisper transcription, Sonnet vision description.
   const normalized = await normalizeInbound({
+    inboundMessageId: messageId,
     inboundBody: inbound.body,
     mediaUrls: inbound.mediaUrls,
     mediaTypes: inbound.mediaTypes,
     currentLanguage: ctx.language,
+    listingsSnapshot: ctx.listingsSnapshot,
+    brokerageId: ctx.brokerageId,
+    conversationId: ctx.conversationId,
+    db,
     log,
   });
   if (normalized.detectedLanguage !== ctx.language && normalized.languageConfidence >= 0.85) {
@@ -83,9 +90,11 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
     );
     ctx.language = normalized.detectedLanguage;
   }
-  if (normalized.needsDeferredHandling) {
-    // Voice/image — stage 5. For now reply with a polite stub via template.
-    return await sendTemplate(db, log, ctx, "ai_outage_fallback");
+  if (normalized.failed) {
+    // Whisper or vision failure — escalate so a human can pick it up.
+    log.warn("media handling failed; escalating", { conversation_id: ctx.conversationId });
+    await escalateConversation(db, ctx.conversationId, ctx.leadId);
+    return await sendTemplate(db, log, ctx, "human_handoff_ack");
   }
 
   // 4a. Consent gate (when current_step is awaiting_consent)
@@ -152,10 +161,7 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
 
   // 6. Build prompt + messages
   const systemPrompt = buildSystemPrompt({ ctx });
-  const baseMessages = buildMessages({
-    ctx,
-    newInboundBody: normalized.effectiveBody,
-  });
+  const baseMessages = buildMessages({ ctx });
 
   // 7. Tool-use loop
   const toolListingsAccumulator: Array<{
@@ -169,16 +175,26 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
   const convMessages = [...baseMessages] as Anthropic.Messages.MessageParam[];
   let finalText = "";
   for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
-    const response = await callAnthropicWithRetry(
-      {
-        model: env.ANTHROPIC_MODEL_BRAIN,
-        max_tokens: 1024,
-        system: systemPrompt,
-        tools: TOOLS,
-        messages: convMessages,
-      },
-      { log, maxRetries: 3 },
-    );
+    let response: Awaited<ReturnType<typeof callAnthropicWithRetry>>;
+    try {
+      response = await callAnthropicWithRetry(
+        {
+          model: env.ANTHROPIC_MODEL_BRAIN,
+          max_tokens: 1024,
+          system: systemPrompt,
+          tools: TOOLS,
+          messages: convMessages,
+        },
+        { log, maxRetries: 3 },
+      );
+    } catch (err) {
+      // Anthropic 3x retry exhausted — outage fallback chain (G8).
+      log.error("anthropic call failed after retries", {
+        conversation_id: ctx.conversationId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+      return await handleAnthropicOutage(db, log, ctx);
+    }
 
     // Track cost on each call
     if (response.usage) {
@@ -291,6 +307,66 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
     log,
   });
   return { kind: "replied", messageId: sendResult.messageId, twilioSid: sendResult.twilioSid };
+}
+
+/**
+ * Anthropic outage fallback (product-design.md §2 G8).
+ *
+ *   1. Static template "ai_outage_fallback" via two-phase send.
+ *   2. Mark conversation.current_step = 'ai_pending_recovery' and
+ *      conversation.ai_outage_started_at if not already set.
+ *   3. If outage has been running >5 min, escalate: set brokerages.ai_paused
+ *      = true with reason='anthropic_outage', write audit_log(ai_paused),
+ *      emit posthog outage_started. The ai-health cron will then probe
+ *      Haiku on its 60s tick and auto-recover.
+ */
+async function handleAnthropicOutage(
+  db: Database,
+  log: Logger,
+  ctx: AgentContext,
+): Promise<AgentResult> {
+  // Step 1: send the static template (also updates conversation state below).
+  const templateResult = await sendTemplate(db, log, ctx, "ai_outage_fallback", {
+    kind: "fallback",
+    reason: "outage",
+  });
+
+  // Step 2: mark the conversation pending recovery.
+  await db
+    .update(conversations)
+    .set({
+      currentStep: "ai_pending_recovery",
+      aiOutageStartedAt: sql`COALESCE(${conversations.aiOutageStartedAt}, now())`,
+    })
+    .where(sql`${conversations.id} = ${ctx.conversationId}`);
+
+  // Step 3: if outage > 5 min old, pause the brokerage's AI.
+  const startedRows = await db
+    .select({ aiOutageStartedAt: conversations.aiOutageStartedAt })
+    .from(conversations)
+    .where(sql`${conversations.id} = ${ctx.conversationId}`)
+    .limit(1);
+  const startedAt = startedRows[0]?.aiOutageStartedAt;
+  if (startedAt && Date.now() - startedAt.getTime() > 5 * 60 * 1000) {
+    await markAiPaused(db, ctx.brokerageId, "anthropic_outage");
+    await writeAudit(db, {
+      brokerageId: ctx.brokerageId,
+      eventType: "ai_paused",
+      actor: "system",
+      targetConversationId: ctx.conversationId,
+      metadata: { reason: "anthropic_outage_5m" },
+    });
+    captureEvent({
+      brokerageId: ctx.brokerageId,
+      event: "outage_started",
+      properties: { conversation_id: ctx.conversationId },
+      log,
+    });
+    log.warn("anthropic outage >5 min — brokerage paused", {
+      brokerage_id: ctx.brokerageId,
+    });
+  }
+  return templateResult;
 }
 
 async function getLeadPhone(db: Database, leadId: string): Promise<string> {
