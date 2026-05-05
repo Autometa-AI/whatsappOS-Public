@@ -61,6 +61,15 @@
         "zod": "^3.24.1",
       },
     },
+    "tools": {
+      "name": "@whatsappos/tools",
+      "version": "0.1.0",
+      "dependencies": {
+        "@whatsappos/db": "workspace:*",
+        "@whatsappos/shared": "workspace:*",
+        "openai": "^4.76.1",
+      },
+    },
   },
   "packages": {
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.32.1", "", { "dependencies": { "@types/node": "^18.11.18", "@types/node-fetch": "^2.6.4", "abort-controller": "^3.0.0", "agentkeepalive": "^4.2.1", "form-data-encoder": "1.7.2", "formdata-node": "^4.3.2", "node-fetch": "^2.6.7" } }, "sha512-U9JwTrDvdQ9iWuABVsMLj8nJVwAyQz6QXvgLsVhryhCEPkLsbcP/MXxm+jYcAwLoV8ESbaTTjnD4kuAFa+Hyjg=="],
@@ -328,6 +337,8 @@
     "@whatsappos/prompts": ["@whatsappos/prompts@workspace:packages/prompts"],
 
     "@whatsappos/shared": ["@whatsappos/shared@workspace:packages/shared"],
+
+    "@whatsappos/tools": ["@whatsappos/tools@workspace:tools"],
 
     "@whatsappos/worker": ["@whatsappos/worker@workspace:apps/worker"],
 
