@@ -5,6 +5,7 @@ import { Queue } from "bullmq";
 import { Hono } from "hono";
 import { logger as honoLogger } from "hono/logger";
 import { healthRoute } from "./routes/health";
+import { createSlackActionRoute } from "./routes/slack-action";
 import { createTwilioInboundRoute } from "./routes/twilio-inbound";
 
 const env = getEnv();
@@ -53,6 +54,7 @@ export function buildApp(opts: { inboundQueue?: Queue } = {}) {
       inboundQueue,
     }),
   );
+  app.route("/", createSlackActionRoute({ db, log }));
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((err, c) => {
     log.error("unhandled error", { err: err.message, stack: err.stack });
