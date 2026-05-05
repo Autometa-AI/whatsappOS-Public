@@ -1,0 +1,637 @@
+/**
+ * Drizzle schema for the Autometa AI WhatsApp Lead OS, transcribed from
+ * product-design.md §3 (lines 731-1092). Engineering review fixes H1-H5
+ * are baked in:
+ *
+ *   H1  brokerages.daily_anthropic_spend_cap_usd
+ *   H2  brokerages.per_conversation_hourly_cost_cap_usd
+ *       cost_tracking.conversation_id + hour for per-conv aggregation
+ *   H3  agents.active (round-robin filter)
+ *   H4  messages.status enum + partial index for recovery cron
+ *   H5  messages.body_anonymized + audit_log table
+ */
+
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  check,
+  date,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  primaryKey,
+  text,
+  time,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  vector,
+} from "drizzle-orm/pg-core";
+
+// ============ TENANCY & CONFIG ============
+
+export const brokerages = pgTable(
+  "brokerages",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    twilioPhoneNumber: text("twilio_phone_number").notNull(),
+    twilioSubaccountSid: text("twilio_subaccount_sid"),
+    reraPermit: text("rera_permit"),
+    businessHoursStart: time("business_hours_start").default("10:00"),
+    businessHoursEnd: time("business_hours_end").default("20:00"),
+    businessDays: integer("business_days").array().default(sql`'{0,1,2,3,4,6}'`),
+    timezone: text("timezone").default("Asia/Dubai"),
+    defaultLanguage: text("default_language", { enum: ["en", "ar", "hi"] }).default("en"),
+    consentMode: text("consent_mode", { enum: ["always", "after_hours", "off"] }).default("always"),
+    slackWorkspaceId: text("slack_workspace_id"),
+    slackLeadsChannelId: text("slack_leads_channel_id"),
+    slackAdminChannelId: text("slack_admin_channel_id"),
+    brokerPhone: text("broker_phone"),
+    brokerSlackUserId: text("broker_slack_user_id"),
+    reraDisclosureRequired: boolean("rera_disclosure_required").default(true),
+    aiPaused: boolean("ai_paused").default(false),
+    aiPausedReason: text("ai_paused_reason"),
+    aiPausedAt: timestamp("ai_paused_at", { withTimezone: true }),
+    agentConfirmationTimeoutMinutesBusiness: integer(
+      "agent_confirmation_timeout_minutes_business",
+    ).default(30),
+    agentConfirmationTimeoutMinutesAfterHours: integer(
+      "agent_confirmation_timeout_minutes_after_hours",
+    ).default(240),
+    costAlertThresholdMultiplier: numeric("cost_alert_threshold_multiplier").default("3.0"),
+    // H1: hard daily cap, checked before every Anthropic call.
+    dailyAnthropicSpendCapUsd: numeric("daily_anthropic_spend_cap_usd").default("10.00"),
+    // H2: per-conversation hourly ceiling, checked before every agent loop.
+    perConversationHourlyCostCapUsd: numeric("per_conversation_hourly_cost_cap_usd").default(
+      "1.00",
+    ),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    check("brokerages_default_language_check", sql`${t.defaultLanguage} IN ('en','ar','hi')`),
+    check("brokerages_consent_mode_check", sql`${t.consentMode} IN ('always','after_hours','off')`),
+  ],
+);
+
+export const agents = pgTable("agents", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  brokerageId: uuid("brokerage_id")
+    .notNull()
+    .references(() => brokerages.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  phone: text("phone").notNull(),
+  email: text("email"),
+  slackUserId: text("slack_user_id"),
+  notificationChannel: text("notification_channel", {
+    enum: ["slack", "whatsapp", "both"],
+  }).default("slack"),
+  confirmationTimeoutMinutes: integer("confirmation_timeout_minutes"),
+  languages: text("languages").array().default(sql`'{en}'`),
+  // H3: round-robin only picks active agents.
+  active: boolean("active").default(true),
+  inactiveReason: text("inactive_reason"),
+  inactiveSince: timestamp("inactive_since", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+});
+
+export const agentAvailability = pgTable(
+  "agent_availability",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    availableFrom: timestamp("available_from", { withTimezone: true }).notNull(),
+    availableTo: timestamp("available_to", { withTimezone: true }).notNull(),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [index("agent_availability_lookup_idx").on(t.agentId, t.availableFrom, t.availableTo)],
+);
+
+// ============ MESSAGE TEMPLATES ============
+
+export const messageTemplates = pgTable(
+  "message_templates",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    templateKey: text("template_key").notNull(),
+    language: text("language", { enum: ["en", "ar", "hi", "multi"] }).notNull(),
+    body: text("body").notNull(),
+    variables: text("variables").array(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    uniqueIndex("message_templates_key_lang_uniq").on(t.brokerageId, t.templateKey, t.language),
+    check("message_templates_language_check", sql`${t.language} IN ('en','ar','hi','multi')`),
+  ],
+);
+
+// ============ LISTINGS ============
+
+export const listings = pgTable(
+  "listings",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    refNo: text("ref_no"),
+    title: text("title").notNull(),
+    area: text("area").notNull(),
+    building: text("building"),
+    bedrooms: text("bedrooms").notNull(),
+    bathrooms: numeric("bathrooms"),
+    sqft: integer("sqft"),
+    priceAed: numeric("price_aed").notNull(),
+    transaction: text("transaction", { enum: ["sale", "rent"] }).notNull(),
+    rentPeriod: text("rent_period"),
+    status: text("status", {
+      enum: ["active", "reserved", "sold", "off_market"],
+    }).default("active"),
+    statusChangedAt: timestamp("status_changed_at", { withTimezone: true }).default(sql`now()`),
+    listingUrl: text("listing_url"),
+    imageUrls: text("image_urls").array(),
+    floorPlanUrl: text("floor_plan_url"),
+    brochureUrl: text("brochure_url"),
+    videoUrl: text("video_url"),
+    virtualTourUrl: text("virtual_tour_url"),
+    agentId: uuid("agent_id").references(() => agents.id),
+    description: text("description"),
+    amenities: jsonb("amenities"),
+    parkingSpaces: integer("parking_spaces"),
+    furnished: boolean("furnished"),
+    petPolicy: text("pet_policy"),
+    schoolDistrictInfo: text("school_district_info"),
+    embedding: vector("embedding", { dimensions: 1536 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    index("listings_search_idx").on(t.brokerageId, t.status, t.area, t.bedrooms, t.priceAed),
+    // ivfflat index for embedding cosine similarity is created in a follow-up
+    // raw-SQL migration because Drizzle does not yet support the USING clause
+    // for vector index methods.
+    check("listings_transaction_check", sql`${t.transaction} IN ('sale','rent')`),
+    check("listings_status_check", sql`${t.status} IN ('active','reserved','sold','off_market')`),
+  ],
+);
+
+export const listingStatusChanges = pgTable("listing_status_changes", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  listingId: uuid("listing_id")
+    .notNull()
+    .references(() => listings.id, { onDelete: "cascade" }),
+  brokerageId: uuid("brokerage_id")
+    .notNull()
+    .references(() => brokerages.id, { onDelete: "cascade" }),
+  oldStatus: text("old_status").notNull(),
+  newStatus: text("new_status").notNull(),
+  changedAt: timestamp("changed_at", { withTimezone: true }).default(sql`now()`),
+  affectedConversationsCount: integer("affected_conversations_count").default(0),
+  notificationsSent: boolean("notifications_sent").default(false),
+});
+
+// ============ LEADS & CONVERSATIONS ============
+
+export const leads = pgTable(
+  "leads",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    phone: text("phone").notNull(),
+    name: text("name"),
+    source: text("source"),
+    preferredLanguage: text("preferred_language", { enum: ["en", "ar", "hi"] }).default("en"),
+    budgetMin: numeric("budget_min"),
+    budgetMax: numeric("budget_max"),
+    areaPreference: text("area_preference"),
+    bedrooms: text("bedrooms"),
+    timeline: text("timeline"),
+    financing: text("financing"),
+    qualificationStatus: text("qualification_status", {
+      enum: [
+        "new",
+        "qualifying",
+        "qualified",
+        "disqualified",
+        "viewing_requested",
+        "booked",
+        "won",
+        "lost",
+      ],
+    }).default("new"),
+    assignedAgentId: uuid("assigned_agent_id").references(() => agents.id),
+    escalated: boolean("escalated").default(false),
+    optedOut: boolean("opted_out").default(false),
+    // H5: marker that PII has been anonymized; aggregate analytics still valid.
+    piiDeletedAt: timestamp("pii_deleted_at", { withTimezone: true }),
+    firstContactAt: timestamp("first_contact_at", { withTimezone: true }).default(sql`now()`),
+    lastMessageAt: timestamp("last_message_at", { withTimezone: true }).default(sql`now()`),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    uniqueIndex("leads_brokerage_phone_uniq").on(t.brokerageId, t.phone),
+    index("leads_qualification_idx").on(
+      t.brokerageId,
+      t.qualificationStatus,
+      sql`${t.lastMessageAt} DESC`,
+    ),
+    check("leads_preferred_language_check", sql`${t.preferredLanguage} IN ('en','ar','hi')`),
+    check(
+      "leads_qualification_status_check",
+      sql`${t.qualificationStatus} IN ('new','qualifying','qualified','disqualified','viewing_requested','booked','won','lost')`,
+    ),
+  ],
+);
+
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    leadId: uuid("lead_id")
+      .notNull()
+      .references(() => leads.id, { onDelete: "cascade" }),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    state: text("state", {
+      enum: ["active", "dormant", "escalated", "closed", "spam"],
+    }).default("active"),
+    currentStep: text("current_step", {
+      enum: [
+        "awaiting_consent",
+        "greeting",
+        "qualifying",
+        "matching",
+        "viewing_requested",
+        "viewing_confirmed",
+        "post_booking",
+        "re_engage",
+        "dormant",
+        "awaiting_human",
+        "ai_pending_recovery",
+      ],
+    }).default("awaiting_consent"),
+    currentHandler: text("current_handler", {
+      enum: ["none", "ai", "human", "escalated"],
+    }).default("none"),
+    consentChoice: text("consent_choice", {
+      enum: ["pending", "ai", "ai_implicit", "human", "none"],
+    }),
+    consentGivenAt: timestamp("consent_given_at", { withTimezone: true }),
+    contextSummary: text("context_summary"),
+    inboundDebounceUntil: timestamp("inbound_debounce_until", { withTimezone: true }),
+    aiOutageStartedAt: timestamp("ai_outage_started_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    index("conversations_by_lead_idx").on(t.leadId, t.state),
+    index("conversations_by_step_idx").on(t.brokerageId, t.state, t.currentStep),
+    check(
+      "conversations_state_check",
+      sql`${t.state} IN ('active','dormant','escalated','closed','spam')`,
+    ),
+    check(
+      "conversations_current_step_check",
+      sql`${t.currentStep} IN ('awaiting_consent','greeting','qualifying','matching','viewing_requested','viewing_confirmed','post_booking','re_engage','dormant','awaiting_human','ai_pending_recovery')`,
+    ),
+    check(
+      "conversations_current_handler_check",
+      sql`${t.currentHandler} IN ('none','ai','human','escalated')`,
+    ),
+    check(
+      "conversations_consent_choice_check",
+      sql`${t.consentChoice} IS NULL OR ${t.consentChoice} IN ('pending','ai','ai_implicit','human','none')`,
+    ),
+  ],
+);
+
+// Tier 2 schema (added now, used in pilot 2+).
+export const conversationListings = pgTable(
+  "conversation_listings",
+  {
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listings.id, { onDelete: "cascade" }),
+    interestScore: numeric("interest_score").default("1.0"),
+    lastMentionedAt: timestamp("last_mentioned_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [primaryKey({ columns: [t.conversationId, t.listingId] })],
+);
+
+export const messages = pgTable(
+  "messages",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    direction: text("direction", { enum: ["inbound", "outbound", "system"] }).notNull(),
+    body: text("body").notNull(),
+    // H5: when true, body has been anonymized via delete_lead_pii RPC.
+    bodyAnonymized: boolean("body_anonymized").default(false),
+    languageDetected: text("language_detected"),
+    codeSwitched: boolean("code_switched").default(false),
+    mediaUrls: text("media_urls").array(),
+    mediaTypes: text("media_types").array(),
+    voiceTranscript: text("voice_transcript"),
+    imageDescription: text("image_description"),
+    twilioSid: text("twilio_sid").unique(),
+    agentActionJson: jsonb("agent_action_json"),
+    groundedListingIds: uuid("grounded_listing_ids").array(),
+    hallucinationCheckResult: text("hallucination_check_result"),
+    genericCheckResult: text("generic_check_result"),
+    responseLatencySeconds: integer("response_latency_seconds"),
+    wasBatched: boolean("was_batched").default(false),
+    batchSize: integer("batch_size"),
+    // H4: 'pending' is set during the two-phase send before Twilio confirms.
+    status: text("status", { enum: ["pending", "sent", "failed", "anonymized"] }).default("sent"),
+    sentAt: timestamp("sent_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    index("messages_conv_sent_idx").on(t.conversationId, t.sentAt),
+    index("messages_grounded_listings_gin_idx")
+      .using("gin", t.groundedListingIds)
+      .with({ fastupdate: "true" }),
+    // H4: partial index for the recovery cron, which scans pending rows >60s old.
+    index("messages_pending_idx")
+      .on(t.status, t.sentAt)
+      .where(sql`${t.status} = 'pending'`),
+    check("messages_direction_check", sql`${t.direction} IN ('inbound','outbound','system')`),
+    check("messages_status_check", sql`${t.status} IN ('pending','sent','failed','anonymized')`),
+  ],
+);
+
+// ============ VIEWINGS ============
+
+export const viewings = pgTable(
+  "viewings",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    leadId: uuid("lead_id")
+      .notNull()
+      .references(() => leads.id, { onDelete: "cascade" }),
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listings.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id").references(() => agents.id),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }).notNull(),
+    status: text("status", {
+      enum: [
+        "proposed",
+        "confirmed",
+        "rejected",
+        "rescheduled",
+        "completed",
+        "no_show",
+        "cancelled",
+      ],
+    }).default("proposed"),
+    statusProposedAt: timestamp("status_proposed_at", { withTimezone: true }).default(sql`now()`),
+    agentResponseAt: timestamp("agent_response_at", { withTimezone: true }),
+    agentResponse: text("agent_response"),
+    suggestedAlternateAt: timestamp("suggested_alternate_at", { withTimezone: true }),
+    leadNotifiedAt: timestamp("lead_notified_at", { withTimezone: true }),
+    cancelledBy: text("cancelled_by", {
+      enum: ["lead", "agent", "system", "listing_status"],
+    }),
+    cancellationReason: text("cancellation_reason"),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    check(
+      "viewings_status_check",
+      sql`${t.status} IN ('proposed','confirmed','rejected','rescheduled','completed','no_show','cancelled')`,
+    ),
+    check(
+      "viewings_cancelled_by_check",
+      sql`${t.cancelledBy} IS NULL OR ${t.cancelledBy} IN ('lead','agent','system','listing_status')`,
+    ),
+  ],
+);
+
+export const viewingConfirmations = pgTable(
+  "viewing_confirmations",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    viewingId: uuid("viewing_id")
+      .notNull()
+      .references(() => viewings.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id),
+    sentVia: text("sent_via", { enum: ["slack", "whatsapp", "both"] }).notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).default(sql`now()`),
+    respondedAt: timestamp("responded_at", { withTimezone: true }),
+    response: text("response"),
+    escalatedAt: timestamp("escalated_at", { withTimezone: true }),
+    escalatedTo: text("escalated_to"),
+    timeoutAt: timestamp("timeout_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    // Partial index used by viewing-timeout cron to find pending confirmations.
+    index("viewing_confirmations_timeout_idx")
+      .on(t.timeoutAt)
+      .where(sql`${t.respondedAt} IS NULL`),
+    check("viewing_confirmations_sent_via_check", sql`${t.sentVia} IN ('slack','whatsapp','both')`),
+  ],
+);
+
+// ============ FOLLOW-UPS ============
+
+export const followUpQueue = pgTable(
+  "follow_up_queue",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    leadId: uuid("lead_id")
+      .notNull()
+      .references(() => leads.id, { onDelete: "cascade" }),
+    dueAt: timestamp("due_at", { withTimezone: true }).notNull(),
+    type: text("type", { enum: ["24h", "48h", "custom"] }).notNull(),
+    status: text("status", {
+      enum: ["pending", "sent", "cancelled", "superseded"],
+    }).default("pending"),
+    cancelReason: text("cancel_reason"),
+    bullmqJobId: text("bullmq_job_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("follow_up_queue_due_idx").on(t.status, t.dueAt),
+    check("follow_up_queue_type_check", sql`${t.type} IN ('24h','48h','custom')`),
+    check(
+      "follow_up_queue_status_check",
+      sql`${t.status} IN ('pending','sent','cancelled','superseded')`,
+    ),
+  ],
+);
+
+// ============ INSTRUMENTATION ============
+
+export const leakEvents = pgTable(
+  "leak_events",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    leadId: uuid("lead_id").references(() => leads.id),
+    conversationId: uuid("conversation_id").references(() => conversations.id),
+    eventType: text("event_type", {
+      enum: [
+        "no_response_30min",
+        "no_response_12h",
+        "duplicate_touch",
+        "no_followup_24h",
+        "outside_hours_no_ack",
+        "opted_out_after_too_many",
+        "human_requested_no_response_60min",
+        "viewing_confirmation_timeout",
+        "escalation_question",
+        "agent_loop_exceeded",
+        "transcription_failed",
+        "ai_outage_unhandled",
+        "listing_sold_mid_conversation",
+      ],
+    }).notNull(),
+    detectedAt: timestamp("detected_at", { withTimezone: true }).default(sql`now()`),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: text("resolved_by", {
+      enum: ["ai_followup", "human_intervention", "lead_returned", "timeout"],
+    }),
+    isBaseline: boolean("is_baseline").default(false),
+    metadata: jsonb("metadata"),
+  },
+  (t) => [
+    index("leak_events_brokerage_detected_idx").on(t.brokerageId, t.detectedAt),
+    check(
+      "leak_events_event_type_check",
+      sql`${t.eventType} IN ('no_response_30min','no_response_12h','duplicate_touch','no_followup_24h','outside_hours_no_ack','opted_out_after_too_many','human_requested_no_response_60min','viewing_confirmation_timeout','escalation_question','agent_loop_exceeded','transcription_failed','ai_outage_unhandled','listing_sold_mid_conversation')`,
+    ),
+    check(
+      "leak_events_resolved_by_check",
+      sql`${t.resolvedBy} IS NULL OR ${t.resolvedBy} IN ('ai_followup','human_intervention','lead_returned','timeout')`,
+    ),
+  ],
+);
+
+export const dailyReports = pgTable(
+  "daily_reports",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    reportDate: date("report_date").notNull(),
+    leadsReceived: integer("leads_received").default(0),
+    leadsQualified: integer("leads_qualified").default(0),
+    viewingsProposed: integer("viewings_proposed").default(0),
+    viewingsConfirmed: integer("viewings_confirmed").default(0),
+    viewingsRejected: integer("viewings_rejected").default(0),
+    viewingsCancelledByLead: integer("viewings_cancelled_by_lead").default(0),
+    escalations: integer("escalations").default(0),
+    humanHandoffs: integer("human_handoffs").default(0),
+    spamFiltered: integer("spam_filtered").default(0),
+    voiceNotesHandled: integer("voice_notes_handled").default(0),
+    imagesHandled: integer("images_handled").default(0),
+    avgAiResponseSeconds: integer("avg_ai_response_seconds"),
+    avgHumanConfirmationMinutes: integer("avg_human_confirmation_minutes"),
+    leakEventsCount: integer("leak_events_count").default(0),
+    leakRatePercent: numeric("leak_rate_percent", { precision: 5, scale: 2 }),
+    recoveredLeads: integer("recovered_leads").default(0),
+    isRamadan: boolean("is_ramadan").default(false),
+    isHoliday: boolean("is_holiday").default(false),
+    dayOfWeek: integer("day_of_week"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    rawMetrics: jsonb("raw_metrics"),
+  },
+  (t) => [uniqueIndex("daily_reports_date_uniq").on(t.brokerageId, t.reportDate)],
+);
+
+export const costTracking = pgTable(
+  "cost_tracking",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id").references(() => brokerages.id, { onDelete: "cascade" }),
+    // H2: per-conversation aggregation column.
+    conversationId: uuid("conversation_id").references(() => conversations.id, {
+      onDelete: "cascade",
+    }),
+    date: date("date").notNull(),
+    // H2: 0-23 hour-of-day, used for hourly per-conversation cap checks.
+    hour: integer("hour"),
+    anthropicInputTokens: bigint("anthropic_input_tokens", { mode: "number" }).default(0),
+    anthropicOutputTokens: bigint("anthropic_output_tokens", { mode: "number" }).default(0),
+    anthropicEstimatedUsd: numeric("anthropic_estimated_usd", { precision: 10, scale: 4 }).default(
+      "0",
+    ),
+    whisperMinutes: numeric("whisper_minutes", { precision: 10, scale: 2 }).default("0"),
+    whisperEstimatedUsd: numeric("whisper_estimated_usd", { precision: 10, scale: 4 }).default("0"),
+    twilioMessagesCount: integer("twilio_messages_count").default(0),
+    twilioEstimatedUsd: numeric("twilio_estimated_usd", { precision: 10, scale: 4 }).default("0"),
+    totalEstimatedUsd: numeric("total_estimated_usd", { precision: 10, scale: 4 }).default("0"),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    index("cost_tracking_brokerage_date_idx").on(t.brokerageId, t.date),
+    // H2: per-conversation hourly lookup for check_per_conversation_hourly_cost.
+    index("cost_tracking_conv_recent_idx").on(t.conversationId, sql`${t.recordedAt} DESC`),
+  ],
+);
+
+// H5: audit trail for sensitive operations (PII deletion, ai_paused flips,
+// cost-cap triggers). Required for compliance and incident review.
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id").references(() => brokerages.id, { onDelete: "cascade" }),
+    eventType: text("event_type", {
+      enum: [
+        "pii_deletion_requested",
+        "pii_deletion_approved",
+        "pii_deletion_executed",
+        "ai_paused",
+        "ai_resumed",
+        "daily_spend_cap_hit",
+        "per_conversation_cap_hit",
+        "manual_db_edit",
+        "broker_setting_change",
+      ],
+    }).notNull(),
+    actor: text("actor"),
+    targetLeadId: uuid("target_lead_id").references(() => leads.id),
+    targetConversationId: uuid("target_conversation_id").references(() => conversations.id),
+    metadata: jsonb("metadata"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    index("audit_log_event_idx").on(t.brokerageId, t.eventType, sql`${t.createdAt} DESC`),
+    check(
+      "audit_log_event_type_check",
+      sql`${t.eventType} IN ('pii_deletion_requested','pii_deletion_approved','pii_deletion_executed','ai_paused','ai_resumed','daily_spend_cap_hit','per_conversation_cap_hit','manual_db_edit','broker_setting_change')`,
+    ),
+  ],
+);
