@@ -4,6 +4,8 @@ import { QUEUE, createLogger, getEnv, redisConnectionFromUrl } from "@whatsappos
 import { Queue } from "bullmq";
 import { Hono } from "hono";
 import { logger as honoLogger } from "hono/logger";
+import { createDashboardRoute } from "./routes/dashboard";
+import { createDemoTriggerRoute } from "./routes/demo-trigger";
 import { healthRoute } from "./routes/health";
 import { createSlackActionRoute } from "./routes/slack-action";
 import { createSlackCommandsRoute } from "./routes/slack-commands";
@@ -57,6 +59,8 @@ export function buildApp(opts: { inboundQueue?: Queue } = {}) {
   );
   app.route("/", createSlackActionRoute({ db, log }));
   app.route("/", createSlackCommandsRoute({ db, log }));
+  app.route("/", createDashboardRoute({ db, log }));
+  app.route("/", createDemoTriggerRoute({ db, log }));
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((err, c) => {
     log.error("unhandled error", { err: err.message, stack: err.stack });
