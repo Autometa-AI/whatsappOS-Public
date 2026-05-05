@@ -12,6 +12,7 @@
   "dependencies": {
     "@whatsappos/db": "workspace:*",
     "@whatsappos/shared": "workspace:*",
+    "@whatsappos/worker": "workspace:*",
     "openai": "^4.76.1"
   }
 }

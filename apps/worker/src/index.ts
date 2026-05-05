@@ -1,6 +1,12 @@
 import * as Sentry from "@sentry/bun";
 import { createDb } from "@whatsappos/db";
-import { createLogger, getEnv } from "@whatsappos/shared";
+import { createLogger, getEnv, redisConnectionFromUrl } from "@whatsappos/shared";
+import { Queue, Worker } from "bullmq";
+import { shutdownPostHog } from "./lib/posthog";
+import { startAiHealthRunner } from "./workers/ai-health";
+import { runCostAlert } from "./workers/cost-alert";
+import { runDailyReport } from "./workers/daily-report";
+import { startFollowupRunner } from "./workers/followup";
 import { startInboundWorker } from "./workers/inbound";
 import { startListingStatusRunner } from "./workers/listing-status";
 import { startPendingRecoveryRunner } from "./workers/pending-recovery";
@@ -54,6 +60,53 @@ if (import.meta.main) {
     log,
     intervalMs: 60_000,
   });
+  const stopFollowup = startFollowupRunner({
+    db,
+    log,
+    intervalMs: 60_000,
+  });
+  const stopAiHealth = startAiHealthRunner({
+    db,
+    log,
+    intervalMs: 60_000,
+  });
+
+  // BullMQ repeatable jobs for the time-of-day crons. Idempotent on restart:
+  // queue.add with the same job name + repeat key only registers one schedule.
+  const connection = redisConnectionFromUrl(env.REDIS_URL);
+  const dailyReportQueue = new Queue("whatsappos-daily-report", { connection });
+  const costAlertQueue = new Queue("whatsappos-cost-alert", { connection });
+
+  await dailyReportQueue.add(
+    "daily-report",
+    {},
+    {
+      repeat: { pattern: "0 17 * * *", tz: "Asia/Dubai" },
+      jobId: "daily-report-recurring",
+    },
+  );
+  await costAlertQueue.add(
+    "cost-alert",
+    {},
+    { repeat: { pattern: "0 2 * * *" }, jobId: "cost-alert-recurring" },
+  );
+
+  const dailyReportWorker = new Worker(
+    "whatsappos-daily-report",
+    async () => {
+      log.info("daily-report cron fired");
+      await runDailyReport({ db, log });
+    },
+    { connection, concurrency: 1 },
+  );
+  const costAlertWorker = new Worker(
+    "whatsappos-cost-alert",
+    async () => {
+      log.info("cost-alert cron fired");
+      await runCostAlert({ db, log });
+    },
+    { connection, concurrency: 1 },
+  );
 
   log.info("worker booted", { nodeEnv: env.NODE_ENV });
 
@@ -62,7 +115,16 @@ if (import.meta.main) {
     stopRecovery();
     stopViewingTimeout();
     stopListingStatus();
-    await inboundWorker.close();
+    stopFollowup();
+    stopAiHealth();
+    await Promise.all([
+      inboundWorker.close(),
+      dailyReportWorker.close(),
+      costAlertWorker.close(),
+      dailyReportQueue.close(),
+      costAlertQueue.close(),
+    ]);
+    await shutdownPostHog();
     process.exit(0);
   };
   process.on("SIGINT", () => void shutdown("SIGINT"));
