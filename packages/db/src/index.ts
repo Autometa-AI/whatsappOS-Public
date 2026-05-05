@@ -3,6 +3,7 @@ import postgres from "postgres";
 import * as schema from "./schema";
 
 export * as schema from "./schema";
+export * from "./schema";
 export type Schema = typeof schema;
 
 // Re-exports so consumers don't need to depend on drizzle-orm directly.
