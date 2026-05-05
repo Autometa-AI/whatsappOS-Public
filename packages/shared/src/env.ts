@@ -1,0 +1,93 @@
+import { z } from "zod";
+
+const BoolFromString = z
+  .union([z.literal("true"), z.literal("false"), z.literal("1"), z.literal("0")])
+  .transform((v) => v === "true" || v === "1");
+
+const EnvSchema = z.object({
+  // Runtime
+  NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+  LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("debug"),
+  PORT: z.coerce.number().int().positive().default(8080),
+
+  // Database
+  DATABASE_URL: z.string().min(1, "DATABASE_URL required"),
+  SUPABASE_URL: z.string().url(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
+  SUPABASE_ANON_KEY: z.string().min(1).optional(),
+  SUPABASE_PROJECT_REF: z.string().min(1).optional(),
+  SUPABASE_ACCESS_TOKEN: z.string().min(1).optional(),
+
+  // Anthropic
+  ANTHROPIC_API_KEY: z.string().startsWith("sk-ant-"),
+
+  // OpenAI (Whisper + embeddings)
+  OPENAI_API_KEY: z.string().startsWith("sk-").optional(),
+
+  // Twilio
+  TWILIO_ACCOUNT_SID: z.string().startsWith("AC"),
+  TWILIO_AUTH_TOKEN: z.string().min(1),
+  TWILIO_WHATSAPP_FROM: z.string().startsWith("whatsapp:"),
+
+  // Redis
+  REDIS_URL: z.string().startsWith("rediss://"),
+
+  // Slack
+  SLACK_BOT_TOKEN: z.string().startsWith("xoxb-"),
+  SLACK_SIGNING_SECRET: z.string().min(1),
+  SLACK_LEADS_CHANNEL_ID: z.string().startsWith("C"),
+  SLACK_ADMIN_CHANNEL_ID: z.string().startsWith("C"),
+
+  // Observability
+  SENTRY_DSN: z.string().url().optional(),
+  LOGFIRE_TOKEN: z.string().min(1).optional(),
+  POSTHOG_API_KEY: z.string().min(1).optional(),
+  POSTHOG_HOST: z.string().url().default("https://app.posthog.com"),
+
+  // Demo seed
+  DEMO_BROKERAGE_ID: z.string().uuid().default("00000000-0000-0000-0000-000000000001"),
+  DEMO_BROKERAGE_SLUG: z.string().default("dubai-sky-realty"),
+  SEED_BROKER_PHONE: z.string().default("+971500000000"),
+  SEED_BROKER_SLACK_USER_ID: z.string().default("U_BROKER"),
+  SEED_AGENT_PRANAV_PHONE: z.string().default("+971500000001"),
+  SEED_AGENT_PRANAV_SLACK_ID: z.string().default("U_PRANAV"),
+  SEED_AGENT_LAYLA_PHONE: z.string().default("+971500000002"),
+  SEED_AGENT_LAYLA_SLACK_ID: z.string().default("U_LAYLA"),
+  SEED_AGENT_RAKESH_PHONE: z.string().default("+971500000003"),
+  SEED_AGENT_RAKESH_SLACK_ID: z.string().default("U_RAKESH"),
+
+  // Cost caps (defaults; can be overridden per brokerage in DB — H1, H2)
+  DEFAULT_DAILY_ANTHROPIC_SPEND_CAP_USD: z.coerce.number().positive().default(10.0),
+  DEFAULT_PER_CONVERSATION_HOURLY_COST_CAP_USD: z.coerce.number().positive().default(1.0),
+
+  // Models
+  ANTHROPIC_MODEL_BRAIN: z.string().default("claude-sonnet-4-6"),
+  ANTHROPIC_MODEL_CLASSIFIER: z.string().default("claude-haiku-4-5"),
+  OPENAI_EMBEDDING_MODEL: z.string().default("text-embedding-3-small"),
+  OPENAI_WHISPER_MODEL: z.string().default("whisper-1"),
+
+  // Test/dev knobs
+  STRICT_ENV: BoolFromString.default("false"),
+});
+
+export type Env = z.infer<typeof EnvSchema>;
+
+let cached: Env | undefined;
+
+export function parseEnv(raw: NodeJS.ProcessEnv = process.env): Env {
+  const result = EnvSchema.safeParse(raw);
+  if (!result.success) {
+    const issues = result.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
+    throw new Error(`Invalid environment:\n${issues}`);
+  }
+  return result.data;
+}
+
+export function getEnv(): Env {
+  if (!cached) cached = parseEnv();
+  return cached;
+}
+
+export function resetEnvCache(): void {
+  cached = undefined;
+}

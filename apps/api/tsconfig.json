@@ -6,8 +6,5 @@
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
   "include": ["src/**/*", "test/**/*"],
-  "references": [
-    { "path": "../../packages/shared" },
-    { "path": "../../packages/db" }
-  ]
+  "references": [{ "path": "../../packages/shared" }, { "path": "../../packages/db" }]
 }
