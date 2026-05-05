@@ -1,0 +1,259 @@
+import { type Database, conversations, leads, messages, sql } from "@whatsappos/db";
+import { type Logger, getEnv } from "@whatsappos/shared";
+import { Hono } from "hono";
+import { verifyTwilioSignature } from "../lib/signature";
+
+/**
+ * Minimal subset of BullMQ's Queue.add that the route depends on. Defined
+ * locally so apps/api doesn't have to take a direct bullmq dep — the worker
+ * owns BullMQ and passes a typed adapter.
+ */
+export interface InboundQueueAdapter {
+  add: (
+    name: string,
+    data: unknown,
+    opts?: { jobId?: string; delay?: number; removeOnComplete?: number; removeOnFail?: number },
+  ) => Promise<unknown>;
+}
+
+export interface TwilioInboundRouteDeps {
+  db: Database;
+  log: Logger;
+  inboundQueue: InboundQueueAdapter;
+  /** Override the URL used for signature verification (tests, multi-tunnel). */
+  canonicalUrlOverride?: string;
+  /** Override the active brokerage; defaults to env.DEMO_BROKERAGE_ID for pilot 1 single-tenant. */
+  brokerageId?: string;
+}
+
+export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
+  const env = getEnv();
+  const route = new Hono();
+
+  route.post("/twilio/inbound", async (c) => {
+    const start = performance.now();
+    const rawBody = await c.req.text();
+    const params = parseFormUrlEncoded(rawBody);
+    const sigHeader = c.req.header("x-twilio-signature") ?? null;
+
+    const url = deps.canonicalUrlOverride ?? canonicalUrl(c);
+    const ok = verifyTwilioSignature({
+      authToken: env.TWILIO_AUTH_TOKEN,
+      signatureHeader: sigHeader,
+      url,
+      params,
+    });
+    if (!ok) {
+      deps.log.warn("twilio sig mismatch", { url, has_sig: Boolean(sigHeader) });
+      return c.text("forbidden", 403);
+    }
+
+    const messageSid = params.MessageSid;
+    const fromPhone = (params.From ?? "").replace(/^whatsapp:/, "");
+    const body = params.Body ?? "";
+    if (!messageSid || !fromPhone) {
+      deps.log.warn("twilio missing required fields", {
+        has_sid: Boolean(messageSid),
+        has_from: Boolean(fromPhone),
+      });
+      return c.text("bad request", 400);
+    }
+
+    const mediaUrls = collectMedia(params, "MediaUrl");
+    const mediaTypes = collectMedia(params, "MediaContentType");
+
+    const brokerageId = deps.brokerageId ?? env.DEMO_BROKERAGE_ID;
+
+    // Idempotency: if a message with this twilio_sid already exists, skip.
+    // Twilio retries on a 5xx response can deliver the same MessageSid again.
+    const existing = await deps.db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(sql`${messages.twilioSid} = ${messageSid}`)
+      .limit(1);
+
+    if (existing.length > 0) {
+      const elapsed = Math.round(performance.now() - start);
+      deps.log.info("twilio inbound duplicate ignored", {
+        twilio_sid: messageSid,
+        elapsed_ms: elapsed,
+      });
+      return c.text("ok", 200);
+    }
+
+    const { conversationId, messageId } = await persistInbound(deps.db, {
+      brokerageId,
+      fromPhone,
+      messageSid,
+      body,
+      mediaUrls,
+      mediaTypes,
+    });
+
+    await deps.inboundQueue.add(
+      "inbound",
+      {
+        conversationId,
+        messageId,
+        twilioSid: messageSid,
+        brokerageId,
+      },
+      {
+        // Use the message id as a job id so duplicate enqueues are no-ops.
+        jobId: messageId,
+        // Inbound is processed inside the 8s debounce window in the worker.
+        delay: 0,
+        removeOnComplete: 100,
+        removeOnFail: 1000,
+      },
+    );
+
+    const elapsed = Math.round(performance.now() - start);
+    deps.log.info("twilio inbound enqueued", {
+      twilio_sid: messageSid,
+      message_id: messageId,
+      conversation_id: conversationId,
+      elapsed_ms: elapsed,
+    });
+    return c.text("ok", 200);
+  });
+
+  return route;
+}
+
+function canonicalUrl(c: {
+  req: { url: string; header: (k: string) => string | undefined };
+}): string {
+  const env = getEnv();
+  if (env.RAILWAY_PUBLIC_URL) {
+    const base = env.RAILWAY_PUBLIC_URL.replace(/\/$/, "");
+    const path = new URL(c.req.url).pathname;
+    return `${base}${path}`;
+  }
+  // Fall back to forwarded host (ngrok / cloudflared) if present.
+  const fwdHost = c.req.header("x-forwarded-host");
+  const fwdProto = c.req.header("x-forwarded-proto") ?? "https";
+  if (fwdHost) {
+    const path = new URL(c.req.url).pathname;
+    return `${fwdProto}://${fwdHost}${path}`;
+  }
+  return c.req.url;
+}
+
+function parseFormUrlEncoded(raw: string): Record<string, string> {
+  const params: Record<string, string> = {};
+  if (!raw) return params;
+  for (const segment of raw.split("&")) {
+    if (!segment) continue;
+    const eq = segment.indexOf("=");
+    if (eq === -1) continue;
+    const key = decodeURIComponent(segment.slice(0, eq).replace(/\+/g, " "));
+    const value = decodeURIComponent(segment.slice(eq + 1).replace(/\+/g, " "));
+    params[key] = value;
+  }
+  return params;
+}
+
+function collectMedia(params: Record<string, string>, prefix: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const key = `${prefix}${i}`;
+    if (params[key]) out.push(params[key]);
+  }
+  return out;
+}
+
+interface PersistInboundArgs {
+  brokerageId: string;
+  fromPhone: string;
+  messageSid: string;
+  body: string;
+  mediaUrls: string[];
+  mediaTypes: string[];
+}
+
+interface PersistInboundResult {
+  conversationId: string;
+  messageId: string;
+}
+
+export async function persistInbound(
+  db: Database,
+  args: PersistInboundArgs,
+): Promise<PersistInboundResult> {
+  // Upsert the lead by (brokerage_id, phone). On conflict do nothing so the
+  // existing lead is reused, preserving qualification fields across messages.
+  const insertedLeads = await db
+    .insert(leads)
+    .values({
+      brokerageId: args.brokerageId,
+      phone: args.fromPhone,
+      lastMessageAt: new Date(),
+    })
+    .onConflictDoNothing({ target: [leads.brokerageId, leads.phone] })
+    .returning({ id: leads.id });
+
+  const leadId =
+    insertedLeads[0]?.id ??
+    (
+      await db
+        .select({ id: leads.id })
+        .from(leads)
+        .where(
+          sql`${leads.brokerageId} = ${args.brokerageId} AND ${leads.phone} = ${args.fromPhone}`,
+        )
+        .limit(1)
+    )[0]?.id;
+
+  if (!leadId) {
+    throw new Error("failed to upsert lead");
+  }
+
+  // Find or create the active conversation. Pilot 1 uses one conversation per
+  // (lead, brokerage) — there's no concept of separate threads.
+  const existingConv = await db
+    .select({ id: conversations.id })
+    .from(conversations)
+    .where(
+      sql`${conversations.leadId} = ${leadId} AND ${conversations.state} IN ('active', 'escalated')`,
+    )
+    .limit(1);
+
+  let conversationId = existingConv[0]?.id;
+  if (!conversationId) {
+    const inserted = await db
+      .insert(conversations)
+      .values({
+        leadId,
+        brokerageId: args.brokerageId,
+      })
+      .returning({ id: conversations.id });
+    conversationId = inserted[0]?.id;
+  }
+  if (!conversationId) {
+    throw new Error("failed to create conversation");
+  }
+
+  // Insert the inbound message; UNIQUE(twilio_sid) prevents duplicates.
+  const inserted = await db
+    .insert(messages)
+    .values({
+      conversationId,
+      direction: "inbound",
+      body: args.body,
+      twilioSid: args.messageSid,
+      mediaUrls: args.mediaUrls.length > 0 ? args.mediaUrls : undefined,
+      mediaTypes: args.mediaTypes.length > 0 ? args.mediaTypes : undefined,
+    })
+    .returning({ id: messages.id });
+
+  const messageId = inserted[0]?.id;
+  if (!messageId) {
+    throw new Error("failed to insert inbound message");
+  }
+
+  // Bump the lead's last_message_at for leak-rate calculations.
+  await db.update(leads).set({ lastMessageAt: new Date() }).where(sql`${leads.id} = ${leadId}`);
+
+  return { conversationId, messageId };
+}

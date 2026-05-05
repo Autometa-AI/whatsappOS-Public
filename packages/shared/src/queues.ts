@@ -1,12 +1,12 @@
 export const QUEUE = {
-  inbound: "whatsappos:inbound",
-  outboundRecovery: "whatsappos:outbound-recovery",
-  viewingTimeout: "whatsappos:viewing-timeout",
-  followup: "whatsappos:followup",
-  listingStatus: "whatsappos:listing-status",
-  dailyReport: "whatsappos:daily-report",
-  costAlert: "whatsappos:cost-alert",
-  aiHealth: "whatsappos:ai-health",
+  inbound: "whatsappos-inbound",
+  outboundRecovery: "whatsappos-outbound-recovery",
+  viewingTimeout: "whatsappos-viewing-timeout",
+  followup: "whatsappos-followup",
+  listingStatus: "whatsappos-listing-status",
+  dailyReport: "whatsappos-daily-report",
+  costAlert: "whatsappos-cost-alert",
+  aiHealth: "whatsappos-ai-health",
 } as const;
 
 export type QueueName = (typeof QUEUE)[keyof typeof QUEUE];

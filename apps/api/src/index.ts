@@ -1,8 +1,11 @@
 import * as Sentry from "@sentry/bun";
-import { createLogger, getEnv } from "@whatsappos/shared";
+import { createDb } from "@whatsappos/db";
+import { QUEUE, createLogger, getEnv, redisConnectionFromUrl } from "@whatsappos/shared";
+import { Queue } from "bullmq";
 import { Hono } from "hono";
 import { logger as honoLogger } from "hono/logger";
 import { healthRoute } from "./routes/health";
+import { createTwilioInboundRoute } from "./routes/twilio-inbound";
 
 const env = getEnv();
 
@@ -27,13 +30,29 @@ const log = createLogger({
   },
 });
 
-export function buildApp() {
+function createInboundQueue(): Queue {
+  const connection = redisConnectionFromUrl(env.REDIS_URL);
+  return new Queue(QUEUE.inbound, { connection });
+}
+
+export function buildApp(opts: { inboundQueue?: Queue } = {}) {
+  const inboundQueue = opts.inboundQueue ?? createInboundQueue();
+  const db = createDb({ connectionString: env.DATABASE_URL, max: 4 });
+
   const app = new Hono();
   app.use(
     "*",
     honoLogger((message) => log.debug(message)),
   );
   app.route("/", healthRoute);
+  app.route(
+    "/",
+    createTwilioInboundRoute({
+      db,
+      log,
+      inboundQueue,
+    }),
+  );
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((err, c) => {
     log.error("unhandled error", { err: err.message, stack: err.stack });

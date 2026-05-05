@@ -18,7 +18,9 @@
         "@sentry/bun": "^8.42.0",
         "@whatsappos/db": "workspace:*",
         "@whatsappos/shared": "workspace:*",
+        "bullmq": "^5.34.0",
         "hono": "^4.6.14",
+        "ioredis": "^5.4.1",
       },
     },
     "apps/worker": {

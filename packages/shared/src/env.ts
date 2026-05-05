@@ -44,6 +44,10 @@ const EnvSchema = z.object({
   POSTHOG_API_KEY: z.string().min(1).optional(),
   POSTHOG_HOST: z.string().url().default("https://app.posthog.com"),
 
+  // Public URL — used to construct the canonical URL Twilio signs against.
+  // Set to your Railway / ngrok / cloudflared host in dev.
+  RAILWAY_PUBLIC_URL: z.string().url().optional(),
+
   // Demo seed
   DEMO_BROKERAGE_ID: z.string().uuid().default("00000000-0000-0000-0000-000000000001"),
   DEMO_BROKERAGE_SLUG: z.string().default("dubai-sky-realty"),
