@@ -5,6 +5,23 @@ import * as schema from "./schema";
 export * as schema from "./schema";
 export type Schema = typeof schema;
 
+// Re-exports so consumers don't need to depend on drizzle-orm directly.
+export {
+  sql,
+  eq,
+  and,
+  or,
+  gt,
+  gte,
+  lt,
+  lte,
+  desc,
+  asc,
+  isNull,
+  isNotNull,
+  inArray,
+} from "drizzle-orm";
+
 export type Database = ReturnType<typeof createDb>;
 
 export interface CreateDbOptions {

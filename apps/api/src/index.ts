@@ -1,0 +1,55 @@
+import * as Sentry from "@sentry/bun";
+import { createLogger, getEnv } from "@whatsappos/shared";
+import { Hono } from "hono";
+import { logger as honoLogger } from "hono/logger";
+import { healthRoute } from "./routes/health";
+
+const env = getEnv();
+
+if (env.SENTRY_DSN) {
+  Sentry.init({
+    dsn: env.SENTRY_DSN,
+    environment: env.NODE_ENV,
+    tracesSampleRate: env.NODE_ENV === "production" ? 0.1 : 1.0,
+  });
+}
+
+const log = createLogger({
+  level: env.LOG_LEVEL,
+  service: "api",
+  onError: (level, msg, meta) => {
+    if (env.SENTRY_DSN) {
+      Sentry.captureMessage(msg, {
+        level: level === "error" ? "error" : "warning",
+        extra: meta,
+      });
+    }
+  },
+});
+
+export function buildApp() {
+  const app = new Hono();
+  app.use(
+    "*",
+    honoLogger((message) => log.debug(message)),
+  );
+  app.route("/", healthRoute);
+  app.notFound((c) => c.json({ error: "not_found" }, 404));
+  app.onError((err, c) => {
+    log.error("unhandled error", { err: err.message, stack: err.stack });
+    if (env.SENTRY_DSN) Sentry.captureException(err);
+    return c.json({ error: "internal_error" }, 500);
+  });
+  return app;
+}
+
+const app = buildApp();
+
+if (import.meta.main) {
+  log.info("api starting", { port: env.PORT, nodeEnv: env.NODE_ENV });
+}
+
+// Bun auto-serves the default export when this file is the entry point.
+// `port` here is honored by the auto-serve mechanism; tests bypass this by
+// importing healthRoute or buildApp directly without running the entry.
+export default { port: env.PORT, fetch: app.fetch };
