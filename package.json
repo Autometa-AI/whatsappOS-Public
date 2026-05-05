@@ -7,8 +7,7 @@
   "scripts": {
     "dev:api": "bun --hot run apps/api/src/index.ts",
     "dev:worker": "bun --watch run apps/worker/src/index.ts",
-    "build": "tsc --build",
-    "typecheck": "tsc --build --noEmit",
+    "typecheck": "tsc --noEmit",
     "lint": "biome lint .",
     "format": "biome format --write .",
     "check": "biome check .",

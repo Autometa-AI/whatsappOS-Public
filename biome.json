@@ -13,9 +13,10 @@
       "build",
       ".next",
       "coverage",
-      "**/migrations/**/*.sql",
+      "**/migrations/**",
       "**/*.md",
-      "bun.lockb"
+      "bun.lockb",
+      "bun.lock"
     ]
   },
   "organizeImports": {

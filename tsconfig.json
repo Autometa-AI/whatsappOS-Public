@@ -9,27 +9,14 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
-    "exactOptionalPropertyTypes": false,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "allowImportingTsExtensions": false,
-    "noEmit": false,
-    "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true,
-    "incremental": true,
-    "composite": true
+    "noEmit": true
   },
-  "files": [],
-  "references": [
-    { "path": "./packages/shared" },
-    { "path": "./packages/db" },
-    { "path": "./packages/prompts" },
-    { "path": "./apps/api" },
-    { "path": "./apps/worker" }
-  ]
+  "include": ["apps/*/src/**/*", "apps/*/test/**/*", "packages/*/src/**/*", "packages/*/test/**/*"],
+  "exclude": ["node_modules", "dist", "build", ".next", "**/migrations/**"]
 }
