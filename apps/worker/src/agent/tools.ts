@@ -154,4 +154,37 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
       required: ["delay_hours"],
     },
   },
+  {
+    name: "request_viewing",
+    description:
+      "Propose a viewing time to the listing's agent. The bot NEVER auto-confirms — the human agent confirms via Slack. Pass the listing_id from a prior get_matching_listings result and the lead's preferred time as ISO 8601 with the brokerage's timezone. The tool returns either {viewing_id, agent_name} on success (so you can tell the lead 'I've asked <agent_name> to confirm'), or {error: 'outside_business_hours', next_slots: [...]} if the time is outside business hours. NEVER call this with a time outside business hours.",
+    input_schema: {
+      type: "object",
+      properties: {
+        listing_id: { type: "string", description: "Listing UUID from a prior tool result." },
+        preferred_at_iso: {
+          type: "string",
+          description:
+            "ISO 8601 timestamp of the lead's preferred viewing time, e.g. '2026-05-12T18:30:00+04:00'.",
+        },
+      },
+      required: ["listing_id", "preferred_at_iso"],
+    },
+  },
+  {
+    name: "cancel_viewing",
+    description:
+      "Cancel a previously-proposed or confirmed viewing. Use when the lead explicitly asks to cancel. The system marks the viewing cancelled and notifies the assigned agent via Slack.",
+    input_schema: {
+      type: "object",
+      properties: {
+        viewing_id: { type: "string", description: "Viewing UUID from a prior tool result." },
+        reason: {
+          type: "string",
+          description: "One-sentence reason for cancellation (lead's words, paraphrased).",
+        },
+      },
+      required: ["viewing_id", "reason"],
+    },
+  },
 ];

@@ -6,8 +6,16 @@ import {
   leads,
   listings,
   sql,
+  viewingConfirmations,
+  viewings,
 } from "@whatsappos/db";
 import type { AgentContext } from "@whatsappos/shared";
+import {
+  type BusinessHoursConfig,
+  isWithinBusinessHours,
+  nextBusinessSlots,
+} from "../lib/business-hours";
+import { postToChannel, sendViewingConfirmationDm } from "../lib/slack";
 
 /**
  * Tool dispatcher. Each handler receives the tool input + agent context and
@@ -183,10 +191,300 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
         sql`UPDATE leads SET escalated = true WHERE id = ${ctx.agentContext.leadId}::uuid`,
       );
     });
-    // The Slack alert and 6h AI silence land in Stage 3 alongside the booking
-    // flow; for stage 2, marking the conversation as escalated is enough to
-    // stop the agent loop on subsequent inbounds.
-    return { escalated: true, reason, summary };
+    // Post a Slack alert in #leads-test so a human can pick it up.
+    const brokRows = await ctx.db
+      .select({
+        slackLeadsChannelId: brokerages.slackLeadsChannelId,
+      })
+      .from(brokerages)
+      .where(sql`${brokerages.id} = ${ctx.agentContext.brokerageId}`)
+      .limit(1);
+    const channelId = brokRows[0]?.slackLeadsChannelId;
+    const leadRows = await ctx.db
+      .select({ phone: leads.phone, name: leads.name })
+      .from(leads)
+      .where(sql`${leads.id} = ${ctx.agentContext.leadId}`)
+      .limit(1);
+    if (channelId) {
+      try {
+        await postToChannel({
+          channelId,
+          text: `Escalation needed (${reason}): ${summary}`,
+          blocks: [
+            {
+              type: "header",
+              text: { type: "plain_text", text: "Lead needs a human" },
+            },
+            {
+              type: "section",
+              fields: [
+                { type: "mrkdwn", text: `*Reason*\n${reason}` },
+                {
+                  type: "mrkdwn",
+                  text: `*Lead*\n${leadRows[0]?.name ?? "Anonymous"} · ${leadRows[0]?.phone ?? "(unknown)"}`,
+                },
+                { type: "mrkdwn", text: `*Summary*\n${summary}` },
+              ],
+            },
+          ],
+        });
+      } catch (err) {
+        // Slack outage shouldn't fail the agent loop — log and continue.
+        return {
+          escalated: true,
+          reason,
+          summary,
+          slack_alert: "failed",
+          slack_error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+    return { escalated: true, reason, summary, slack_alert: channelId ? "sent" : "skipped" };
+  },
+
+  request_viewing: async (input, ctx) => {
+    const { listing_id, preferred_at_iso } = input as {
+      listing_id: string;
+      preferred_at_iso: string;
+    };
+    const scheduledAt = new Date(preferred_at_iso);
+    if (Number.isNaN(scheduledAt.getTime())) {
+      return { error: "invalid_iso_date" };
+    }
+
+    // Look up listing + agent_id.
+    const listingRows = await ctx.db
+      .select({
+        id: listings.id,
+        title: listings.title,
+        area: listings.area,
+        priceAed: listings.priceAed,
+        transaction: listings.transaction,
+        status: listings.status,
+        agentId: listings.agentId,
+      })
+      .from(listings)
+      .where(
+        sql`${listings.id} = ${listing_id} AND ${listings.brokerageId} = ${ctx.agentContext.brokerageId}`,
+      )
+      .limit(1);
+    const listing = listingRows[0];
+    if (!listing) return { error: "listing_not_found" };
+    if (listing.status !== "active")
+      return { error: "listing_not_available", status: listing.status };
+
+    // Look up brokerage business hours + slack channel ids.
+    const brokRows = await ctx.db
+      .select({
+        timezone: brokerages.timezone,
+        businessHoursStart: brokerages.businessHoursStart,
+        businessHoursEnd: brokerages.businessHoursEnd,
+        businessDays: brokerages.businessDays,
+        slackLeadsChannelId: brokerages.slackLeadsChannelId,
+        agentConfirmationTimeoutMinutesBusiness: brokerages.agentConfirmationTimeoutMinutesBusiness,
+        agentConfirmationTimeoutMinutesAfterHours:
+          brokerages.agentConfirmationTimeoutMinutesAfterHours,
+      })
+      .from(brokerages)
+      .where(sql`${brokerages.id} = ${ctx.agentContext.brokerageId}`)
+      .limit(1);
+    const brok = brokRows[0];
+    if (!brok) return { error: "brokerage_not_found" };
+
+    const cfg: BusinessHoursConfig = {
+      startHHMM: brok.businessHoursStart ?? "10:00",
+      endHHMM: brok.businessHoursEnd ?? "20:00",
+      daysOfWeek: brok.businessDays ?? [0, 1, 2, 3, 4, 6],
+      timezone: brok.timezone ?? "Asia/Dubai",
+    };
+
+    if (!isWithinBusinessHours(scheduledAt, cfg)) {
+      return {
+        error: "outside_business_hours",
+        next_slots: nextBusinessSlots(scheduledAt, cfg, 3),
+        business_hours: `${cfg.startHHMM}–${cfg.endHHMM} ${cfg.timezone}`,
+      };
+    }
+
+    // H3: agent fallback chain.
+    let agentId: string | null = null;
+    let agentRow: { id: string; name: string; slackUserId: string | null } | null = null;
+    if (listing.agentId) {
+      const candidate = await ctx.db
+        .select({
+          id: agents.id,
+          name: agents.name,
+          slackUserId: agents.slackUserId,
+          active: agents.active,
+        })
+        .from(agents)
+        .where(sql`${agents.id} = ${listing.agentId}`)
+        .limit(1);
+      if (candidate[0]?.active) {
+        agentId = candidate[0].id;
+        agentRow = {
+          id: candidate[0].id,
+          name: candidate[0].name,
+          slackUserId: candidate[0].slackUserId,
+        };
+      }
+    }
+    if (!agentId) {
+      // Fall back to round-robin among active agents (H3).
+      const rr = (await ctx.db.execute<{ find_round_robin_agent: string | null }>(
+        sql`SELECT find_round_robin_agent(${ctx.agentContext.brokerageId}::uuid) AS find_round_robin_agent`,
+      )) as unknown as Array<{ find_round_robin_agent: string | null }>;
+      const rrAgentId = rr[0]?.find_round_robin_agent ?? null;
+      if (rrAgentId) {
+        const detail = await ctx.db
+          .select({ id: agents.id, name: agents.name, slackUserId: agents.slackUserId })
+          .from(agents)
+          .where(sql`${agents.id} = ${rrAgentId}`)
+          .limit(1);
+        if (detail[0]) {
+          agentId = detail[0].id;
+          agentRow = detail[0];
+        }
+      }
+    }
+    if (!agentId || !agentRow) {
+      // No active agent — alert broker channel and return error.
+      if (brok.slackLeadsChannelId) {
+        try {
+          await postToChannel({
+            channelId: brok.slackLeadsChannelId,
+            text: `URGENT: viewing requested but no active agent available for ${listing.title}.`,
+          });
+        } catch (_err) {
+          // Slack outage — DB state is still consistent.
+        }
+      }
+      return { error: "no_active_agent" };
+    }
+
+    // Look up lead phone+name for the Slack DM.
+    const leadRows = await ctx.db
+      .select({ phone: leads.phone, name: leads.name })
+      .from(leads)
+      .where(sql`${leads.id} = ${ctx.agentContext.leadId}`)
+      .limit(1);
+    const lead = leadRows[0];
+    if (!lead) return { error: "lead_not_found" };
+
+    // Insert the viewing + confirmation row.
+    const timeoutMinutes = brok.agentConfirmationTimeoutMinutesBusiness ?? 30;
+    const timeoutAt = new Date(Date.now() + timeoutMinutes * 60 * 1000);
+
+    const inserted = await ctx.db
+      .insert(viewings)
+      .values({
+        leadId: ctx.agentContext.leadId,
+        listingId: listing.id,
+        agentId,
+        brokerageId: ctx.agentContext.brokerageId,
+        scheduledAt,
+        status: "proposed",
+      })
+      .returning({ id: viewings.id });
+    const viewingId = inserted[0]?.id;
+    if (!viewingId) return { error: "viewing_insert_failed" };
+
+    await ctx.db.insert(viewingConfirmations).values({
+      viewingId,
+      agentId,
+      sentVia: "slack",
+      timeoutAt,
+    });
+
+    // Send the Slack DM. If Slack is down, leave the row in proposed state —
+    // the viewing-timeout cron will catch it.
+    if (agentRow.slackUserId) {
+      try {
+        await sendViewingConfirmationDm({
+          agentSlackUserId: agentRow.slackUserId,
+          viewingId,
+          leadName: lead.name,
+          leadPhone: lead.phone,
+          listingTitle: listing.title,
+          listingArea: listing.area,
+          listingPriceAed: Number(listing.priceAed),
+          listingTransaction: listing.transaction as "sale" | "rent",
+          scheduledAt,
+          timezone: cfg.timezone,
+        });
+      } catch (err) {
+        return {
+          viewing_id: viewingId,
+          agent_id: agentId,
+          agent_name: agentRow.name,
+          scheduled_at: scheduledAt.toISOString(),
+          slack_dm: "failed",
+          slack_error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    return {
+      viewing_id: viewingId,
+      agent_id: agentId,
+      agent_name: agentRow.name,
+      scheduled_at: scheduledAt.toISOString(),
+      slack_dm: agentRow.slackUserId ? "sent" : "no_slack_id",
+    };
+  },
+
+  cancel_viewing: async (input, ctx) => {
+    const { viewing_id, reason } = input as { viewing_id: string; reason: string };
+
+    const rows = await ctx.db
+      .select({
+        id: viewings.id,
+        status: viewings.status,
+        agentId: viewings.agentId,
+        leadId: viewings.leadId,
+        scheduledAt: viewings.scheduledAt,
+      })
+      .from(viewings)
+      .where(
+        sql`${viewings.id} = ${viewing_id} AND ${viewings.brokerageId} = ${ctx.agentContext.brokerageId}`,
+      )
+      .limit(1);
+    const v = rows[0];
+    if (!v) return { error: "viewing_not_found" };
+    if (v.leadId !== ctx.agentContext.leadId) return { error: "viewing_not_yours" };
+    if (v.status === "cancelled") return { error: "already_cancelled" };
+    if (v.status === "completed") return { error: "already_completed" };
+
+    await ctx.db
+      .update(viewings)
+      .set({
+        status: "cancelled",
+        cancelledBy: "lead",
+        cancellationReason: reason,
+      })
+      .where(sql`${viewings.id} = ${viewing_id}`);
+
+    // Notify the assigned agent if there was one.
+    if (v.agentId) {
+      const agentRows = await ctx.db
+        .select({ slackUserId: agents.slackUserId, name: agents.name })
+        .from(agents)
+        .where(sql`${agents.id} = ${v.agentId}`)
+        .limit(1);
+      const slackUserId = agentRows[0]?.slackUserId;
+      if (slackUserId) {
+        try {
+          await postToChannel({
+            channelId: slackUserId,
+            text: `Lead cancelled the viewing on ${v.scheduledAt.toISOString()} — reason: ${reason}`,
+          });
+        } catch {
+          // ignore — cancellation is already persisted
+        }
+      }
+    }
+
+    return { cancelled: true, viewing_id };
   },
 
   schedule_followup: async (input, ctx) => {
