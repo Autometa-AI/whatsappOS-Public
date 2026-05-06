@@ -90,6 +90,22 @@ export async function sendWhatsAppTwoPhase(
   // Phase 2: call Twilio OUTSIDE the txn. A crash here leaves a pending row
   // for the recovery cron to retry. A success returns the Twilio SID.
   let twilioSid: string;
+
+  // CHAT_DEV_MODE: short-circuit the actual Twilio API call so the browser
+  // chat UI can render the agent's reply without sending real WhatsApp
+  // traffic. The DB row still gets a synthetic sid + status='sent', so all
+  // downstream logic (post-checks, history, dashboard) sees it as a normal
+  // outbound. Production never sets this env var.
+  if (process.env.CHAT_DEV_MODE === "1") {
+    twilioSid = `chat-dev-out-${messageId}`;
+    await db
+      .update(messages)
+      .set({ status: "sent", twilioSid })
+      .where(sql`${messages.id} = ${messageId}`);
+    args.log?.info("twilio send skipped (CHAT_DEV_MODE)", { message_id: messageId });
+    return { messageId, twilioSid };
+  }
+
   try {
     const result = await client.messages.create({
       from: fromPhone,

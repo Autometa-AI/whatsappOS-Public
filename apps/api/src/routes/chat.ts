@@ -1,0 +1,272 @@
+import { type Database, conversations, leads, messages, sql } from "@whatsappos/db";
+import { type Logger, getEnv } from "@whatsappos/shared";
+import { runAgent } from "@whatsappos/worker/agent/run";
+import { Hono } from "hono";
+
+export interface ChatRouteDeps {
+  db: Database;
+  log: Logger;
+}
+
+/**
+ * Browser-based chat UI for local testing. NOT a production interface —
+ * bypasses Twilio entirely and runs the agent loop synchronously so you
+ * can see responses in <10s without phone or sandbox.
+ *
+ *   GET  /chat                 — pick or create a test conversation
+ *   GET  /chat/:phone          — chat thread
+ *   POST /chat/:phone/send     — insert inbound + run agent inline + redirect
+ *   POST /chat/:phone/reset    — wipe the lead so the next message starts fresh
+ *
+ * The "outbound" the agent produces still flows through sendWhatsAppTwoPhase,
+ * so the messages row gets written exactly as in production. We just don't
+ * actually call Twilio: the route uses an env knob CHAT_DEV_MODE to skip
+ * the API call. (Production runs without that flag, so the chat UI has no
+ * effect on real Twilio traffic.)
+ */
+export function createChatRoute(deps: ChatRouteDeps): Hono {
+  const env = getEnv();
+  const route = new Hono();
+
+  route.get("/chat", async (c) => {
+    const rows = (await deps.db.execute<{
+      phone: string;
+      updated_at: Date | string;
+      turns: number;
+    }>(
+      sql`
+        SELECT l.phone, MAX(m.sent_at) AS updated_at, COUNT(*)::int AS turns
+        FROM leads l
+        INNER JOIN conversations c ON c.lead_id = l.id
+        INNER JOIN messages m ON m.conversation_id = c.id
+        WHERE l.brokerage_id = ${env.DEMO_BROKERAGE_ID}::uuid
+        GROUP BY l.phone
+        ORDER BY MAX(m.sent_at) DESC
+        LIMIT 20
+      `,
+    )) as unknown as Array<
+      { phone: string; updated_at: Date | string; turns: number } & Record<string, unknown>
+    >;
+    return c.html(chatIndexHtml(rows));
+  });
+
+  route.get("/chat/:phone", async (c) => {
+    const phone = decodeURIComponent(c.req.param("phone"));
+    const history = await loadHistory(deps.db, phone);
+    return c.html(chatThreadHtml(phone, history));
+  });
+
+  route.post("/chat/:phone/reset", async (c) => {
+    const phone = decodeURIComponent(c.req.param("phone"));
+    await deps.db.execute(
+      sql`DELETE FROM leads WHERE phone = ${phone} AND brokerage_id = ${env.DEMO_BROKERAGE_ID}::uuid`,
+    );
+    return c.redirect(`/chat/${encodeURIComponent(phone)}`, 303);
+  });
+
+  route.post("/chat/:phone/send", async (c) => {
+    const phone = decodeURIComponent(c.req.param("phone"));
+    const form = await c.req.formData();
+    const body = String(form.get("body") ?? "").trim();
+    if (!body) return c.redirect(`/chat/${encodeURIComponent(phone)}`);
+
+    // 1. Resolve / create lead + conversation.
+    const ids = await ensureLeadAndConversation(deps.db, phone);
+
+    // 2. Insert inbound message immediately.
+    const inserted = await deps.db
+      .insert(messages)
+      .values({
+        conversationId: ids.conversationId,
+        direction: "inbound",
+        body,
+        twilioSid: `chat-dev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        status: "sent",
+      })
+      .returning({ id: messages.id });
+    const messageId = inserted[0]?.id;
+    if (!messageId) return c.text("insert failed", 500);
+
+    // 3. Run the agent loop INLINE (skipping BullMQ + 8s debounce) so the
+    //    response is visible immediately in the browser.
+    process.env.CHAT_DEV_MODE = "1";
+    try {
+      await runAgent({
+        db: deps.db,
+        log: deps.log,
+        conversationId: ids.conversationId,
+        messageId,
+      });
+    } catch (err) {
+      deps.log.error("chat: agent loop crashed", {
+        err: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      process.env.CHAT_DEV_MODE = undefined;
+    }
+
+    return c.redirect(`/chat/${encodeURIComponent(phone)}`, 303);
+  });
+
+  return route;
+}
+
+type HistoryRow = Record<string, unknown> & {
+  id: string;
+  direction: "inbound" | "outbound" | "system";
+  body: string;
+  body_anonymized: boolean;
+  sent_at: Date | string;
+  status: string;
+};
+
+function fmtTime(t: Date | string): string {
+  const d = t instanceof Date ? t : new Date(t);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(11, 19);
+}
+
+async function loadHistory(db: Database, phone: string): Promise<HistoryRow[]> {
+  const env = getEnv();
+  const rows = (await db.execute<HistoryRow>(
+    sql`
+      SELECT m.id, m.direction, m.body, m.body_anonymized, m.sent_at, m.status
+      FROM messages m
+      INNER JOIN conversations c ON c.id = m.conversation_id
+      INNER JOIN leads l ON l.id = c.lead_id
+      WHERE l.phone = ${phone}
+        AND l.brokerage_id = ${env.DEMO_BROKERAGE_ID}::uuid
+      ORDER BY m.sent_at ASC
+      LIMIT 200
+    `,
+  )) as unknown as Array<HistoryRow & Record<string, unknown>>;
+  return rows;
+}
+
+async function ensureLeadAndConversation(
+  db: Database,
+  phone: string,
+): Promise<{ leadId: string; conversationId: string }> {
+  const env = getEnv();
+  const existing = (await db.execute<{ lead_id: string; conv_id: string }>(
+    sql`
+      SELECT l.id AS lead_id, c.id AS conv_id
+      FROM leads l
+      INNER JOIN conversations c ON c.lead_id = l.id
+      WHERE l.phone = ${phone}
+        AND l.brokerage_id = ${env.DEMO_BROKERAGE_ID}::uuid
+      ORDER BY c.created_at DESC
+      LIMIT 1
+    `,
+  )) as unknown as Array<{ lead_id: string; conv_id: string } & Record<string, unknown>>;
+  if (existing[0]) {
+    return { leadId: existing[0].lead_id, conversationId: existing[0].conv_id };
+  }
+
+  const leadInsert = await db
+    .insert(leads)
+    .values({
+      brokerageId: env.DEMO_BROKERAGE_ID,
+      phone,
+      source: "chat-dev",
+    })
+    .returning({ id: leads.id });
+  const leadId = leadInsert[0]?.id as string;
+  const convInsert = await db
+    .insert(conversations)
+    .values({
+      brokerageId: env.DEMO_BROKERAGE_ID,
+      leadId,
+      state: "active",
+      currentStep: "awaiting_consent",
+      currentHandler: "none",
+    })
+    .returning({ id: conversations.id });
+  const conversationId = convInsert[0]?.id as string;
+  return { leadId, conversationId };
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => {
+    if (c === "&") return "&amp;";
+    if (c === "<") return "&lt;";
+    if (c === ">") return "&gt;";
+    if (c === '"') return "&quot;";
+    return "&#39;";
+  });
+}
+
+function chatIndexHtml(
+  threads: Array<{ phone: string; updated_at: Date | string; turns: number }>,
+): string {
+  const rows = threads
+    .map((t) => {
+      const ts = t.updated_at instanceof Date ? t.updated_at : new Date(t.updated_at);
+      const tsStr = Number.isNaN(ts.getTime()) ? "" : ts.toISOString();
+      return `<li><a href="/chat/${encodeURIComponent(t.phone)}">${escapeHtml(t.phone)}</a> <span class="muted">${t.turns} turns · ${tsStr}</span></li>`;
+    })
+    .join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autometa chat dev</title>${baseStyles()}</head><body><div class="container"><h1>Chat dev console</h1><p class="lede">Local test interface for the agent loop. Bypasses Twilio. Each lead is keyed by phone.</p><form action="/chat/start" method="GET" onsubmit="event.preventDefault(); const p = encodeURIComponent(document.getElementById('phone').value); window.location='/chat/'+p;"><label>Phone</label><input id="phone" placeholder="+971500099999" /><button type="submit">Open chat</button></form><h2>Recent threads</h2><ul class="threads">${rows || "<li class=muted>No threads yet</li>"}</ul></div></body></html>`;
+}
+
+function chatThreadHtml(phone: string, history: HistoryRow[]): string {
+  const turns = history
+    .map((m) => {
+      if (m.direction === "system") {
+        return `<div class="turn turn-system">${escapeHtml(m.body)}</div>`;
+      }
+      const role = m.direction === "inbound" ? "user" : "agent";
+      const body = m.body_anonymized ? "(deleted)" : m.body;
+      return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}</div><div class="meta">${role} · ${fmtTime(m.sent_at)} · ${m.status}</div></div>`;
+    })
+    .join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chat ${escapeHtml(phone)}</title>${baseStyles()}<style>
+  .thread { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem 0; }
+  .turn { display: flex; flex-direction: column; max-width: 75%; }
+  .turn-user { align-self: flex-end; align-items: flex-end; }
+  .turn-agent { align-self: flex-start; align-items: flex-start; }
+  .turn-system { align-self: center; color: var(--muted); font-size: 0.75rem; font-style: italic; }
+  .bubble { padding: 0.625rem 0.875rem; border-radius: 18px; line-height: 1.4; word-wrap: break-word; }
+  .turn-user .bubble { background: var(--brand); color: white; border-bottom-right-radius: 4px; }
+  .turn-agent .bubble { background: var(--card); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .meta { font-size: 0.6875rem; color: var(--muted); margin-top: 0.25rem; padding: 0 0.5rem; }
+  .composer { position: sticky; bottom: 0; background: var(--bg); padding: 0.75rem 0; display: flex; gap: 0.5rem; }
+  .composer input { flex: 1; padding: 0.75rem; font-size: 1rem; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--fg); }
+  .composer button { padding: 0.75rem 1.25rem; background: var(--brand); color: white; border: none; border-radius: 999px; font-weight: 600; cursor: pointer; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; }
+  .toolbar a { color: var(--muted); font-size: 0.875rem; text-decoration: none; }
+  form.reset { display: inline; }
+  form.reset button { background: transparent; color: var(--red); border: none; cursor: pointer; font-size: 0.875rem; padding: 0; }
+  </style></head><body><div class="container">
+<div class="toolbar"><a href="/chat">← all threads</a><form class="reset" method="POST" action="/chat/${encodeURIComponent(phone)}/reset" onsubmit="return confirm('Wipe this lead and start over?');"><button type="submit">Reset</button></form></div>
+<h1 style="font-size: 1.125rem; margin: 0;">${escapeHtml(phone)}</h1>
+<div class="thread">${turns || '<div class="turn turn-system">No messages yet — say hi below.</div>'}</div>
+<form class="composer" method="POST" action="/chat/${encodeURIComponent(phone)}/send">
+  <input name="body" placeholder="Type a message…" autocomplete="off" autofocus required />
+  <button type="submit">Send</button>
+</form>
+</div>
+<script>window.scrollTo(0, document.body.scrollHeight);</script>
+</body></html>`;
+}
+
+function baseStyles(): string {
+  return `<style>
+  :root { --bg: #fafafa; --fg: #111; --muted: #6b7280; --card: #fff; --line: #e5e7eb; --brand: #25d366; --red: #ef4444; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0a0a0a; --fg: #f5f5f5; --muted: #9ca3af; --card: #1a1a1a; --line: #262626; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+  .container { max-width: 720px; margin: 0 auto; padding: 1rem; min-height: 100vh; display: flex; flex-direction: column; }
+  h1 { font-size: 1.25rem; margin: 0 0 0.5rem 0; }
+  h2 { font-size: 0.875rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 1.5rem 0 0.5rem 0; }
+  p.lede { color: var(--muted); margin: 0 0 1rem 0; font-size: 0.875rem; }
+  label { display: block; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 0 0 0.5rem 0; }
+  input { width: 100%; padding: 0.75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font-size: 1rem; margin-bottom: 0.75rem; }
+  button { padding: 0.75rem 1.25rem; background: var(--brand); color: white; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; }
+  ul.threads { list-style: none; padding: 0; margin: 0; }
+  ul.threads li { padding: 0.625rem 0.75rem; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 0.5rem; background: var(--card); }
+  ul.threads a { color: var(--fg); text-decoration: none; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 0.875rem; font-weight: normal; }
+  </style>`;
+}

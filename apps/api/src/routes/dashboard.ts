@@ -48,6 +48,21 @@ interface DashboardSummary {
   costTodayUsd: number;
   costYesterdayUsd: number;
   trend: Array<{ date: string; leakRate: number | null; leadsReceived: number }>;
+  recentLeads: LeadRow[];
+}
+
+interface LeadRow {
+  phone: string;
+  qualificationStatus: string;
+  budgetMax: number | null;
+  area: string | null;
+  bedrooms: string | null;
+  timeline: string | null;
+  financing: string | null;
+  optedOut: boolean;
+  escalated: boolean;
+  lastMessageAt: string | null;
+  conversationState: string;
 }
 
 async function loadSummary(db: Database, slug: string): Promise<DashboardSummary | null> {
@@ -147,6 +162,59 @@ async function loadSummary(db: Database, slug: string): Promise<DashboardSummary
     } & Record<string, unknown>
   >;
 
+  const leadRows = (await db.execute<{
+    phone: string;
+    qualification_status: string;
+    budget_max: string | null;
+    area_preference: string | null;
+    bedrooms: string | null;
+    timeline: string | null;
+    financing: string | null;
+    opted_out: boolean;
+    escalated: boolean;
+    last_message_at: string | null;
+    conv_state: string;
+  }>(
+    sql`
+      SELECT
+        l.phone,
+        l.qualification_status,
+        l.budget_max,
+        l.area_preference,
+        l.bedrooms,
+        l.timeline,
+        l.financing,
+        l.opted_out,
+        l.escalated,
+        l.last_message_at::text AS last_message_at,
+        c.state AS conv_state
+      FROM leads l
+      INNER JOIN brokerages b ON b.id = l.brokerage_id
+      LEFT JOIN LATERAL (
+        SELECT state FROM conversations
+        WHERE lead_id = l.id
+        ORDER BY created_at DESC LIMIT 1
+      ) c ON true
+      WHERE b.slug = ${slug}
+      ORDER BY l.last_message_at DESC NULLS LAST
+      LIMIT 50
+    `,
+  )) as unknown as Array<
+    {
+      phone: string;
+      qualification_status: string;
+      budget_max: string | null;
+      area_preference: string | null;
+      bedrooms: string | null;
+      timeline: string | null;
+      financing: string | null;
+      opted_out: boolean;
+      escalated: boolean;
+      last_message_at: string | null;
+      conv_state: string;
+    } & Record<string, unknown>
+  >;
+
   return {
     brokerageName: String(row.name),
     brokerageSlug: String(row.slug),
@@ -166,6 +234,19 @@ async function loadSummary(db: Database, slug: string): Promise<DashboardSummary
       date: r.report_date,
       leakRate: r.leak_rate_percent != null ? Number(r.leak_rate_percent) : null,
       leadsReceived: Number(r.leads_received),
+    })),
+    recentLeads: leadRows.map((r) => ({
+      phone: r.phone,
+      qualificationStatus: r.qualification_status,
+      budgetMax: r.budget_max != null ? Number(r.budget_max) : null,
+      area: r.area_preference,
+      bedrooms: r.bedrooms,
+      timeline: r.timeline,
+      financing: r.financing,
+      optedOut: r.opted_out,
+      escalated: r.escalated,
+      lastMessageAt: r.last_message_at,
+      conversationState: r.conv_state ?? "—",
     })),
   };
 }
@@ -225,6 +306,24 @@ function dashboardHtml(s: DashboardSummary): string {
   .trend-labels { display: flex; gap: 4px; font-size: 0.625rem; color: var(--muted); }
   .trend-labels span { flex: 1; text-align: center; }
   footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.75rem; color: var(--muted); text-align: center; }
+  .leads-section { margin-top: 1rem; }
+  .leads-section h2 { font-size: 0.875rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 0 0 0.5rem 0; }
+  .leads-list { display: flex; flex-direction: column; gap: 0.5rem; }
+  .lead-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0.875rem 1rem; display: block; text-decoration: none; color: var(--fg); }
+  .lead-card:active { opacity: 0.7; }
+  .lead-row1 { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+  .lead-phone { font-weight: 600; font-size: 0.9375rem; }
+  .lead-pill { display: inline-block; padding: 0.0625rem 0.5rem; border-radius: 999px; font-size: 0.6875rem; font-weight: 600; }
+  .pill-qualified { background: var(--green); color: white; }
+  .pill-qualifying { background: #3b82f6; color: white; }
+  .pill-new { background: var(--muted); color: white; }
+  .pill-escalated { background: var(--amber); color: white; }
+  .pill-opted-out { background: var(--red); color: white; }
+  .lead-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0.25rem 0.75rem; margin-top: 0.5rem; font-size: 0.75rem; }
+  .lead-fields div { color: var(--muted); }
+  .lead-fields b { color: var(--fg); font-weight: 600; }
+  .lead-when { font-size: 0.6875rem; color: var(--muted); }
+  .empty { color: var(--muted); text-align: center; padding: 1.5rem 0; font-size: 0.875rem; }
 </style>
 </head>
 <body>
@@ -270,12 +369,59 @@ function dashboardHtml(s: DashboardSummary): string {
     ${trendChart}
   </div>
 
+  <div class="leads-section">
+    <h2>Recent leads</h2>
+    <div class="leads-list">
+      ${renderLeadList(s.recentLeads)}
+    </div>
+  </div>
+
   <footer>
     Autometa AI · Dubai pilot 1 · /dashboard/${escapeHtml(s.brokerageSlug)}
   </footer>
 </div>
 </body>
 </html>`;
+}
+
+function renderLeadList(leads: LeadRow[]): string {
+  if (leads.length === 0) {
+    return `<div class="empty">No leads yet — kick off a chat at <a href="/chat">/chat</a></div>`;
+  }
+  return leads
+    .map((l) => {
+      const pill = l.optedOut
+        ? `<span class="lead-pill pill-opted-out">Opted out</span>`
+        : l.escalated
+          ? `<span class="lead-pill pill-escalated">Escalated</span>`
+          : l.qualificationStatus === "qualified"
+            ? `<span class="lead-pill pill-qualified">Qualified</span>`
+            : l.qualificationStatus === "qualifying"
+              ? `<span class="lead-pill pill-qualifying">Qualifying</span>`
+              : `<span class="lead-pill pill-new">${escapeHtml(l.qualificationStatus)}</span>`;
+      const when = l.lastMessageAt ? new Date(l.lastMessageAt).toISOString().slice(11, 16) : "—";
+      const dim = (label: string, value: string | null) =>
+        value ? `<div>${label}: <b>${escapeHtml(value)}</b></div>` : "";
+      const fields = [
+        dim("Area", l.area),
+        dim("Beds", l.bedrooms),
+        dim("Budget", l.budgetMax ? `AED ${l.budgetMax.toLocaleString()}` : null),
+        dim("Timeline", l.timeline),
+        dim("Financing", l.financing),
+        dim("State", l.conversationState),
+      ]
+        .filter(Boolean)
+        .join("");
+      const hasFields = fields.length > 0;
+      return `<a class="lead-card" href="/chat/${encodeURIComponent(l.phone)}">
+        <div class="lead-row1">
+          <span class="lead-phone">${escapeHtml(l.phone)}</span>
+          <span>${pill} <span class="lead-when">${when}</span></span>
+        </div>
+        ${hasFields ? `<div class="lead-fields">${fields}</div>` : ""}
+      </a>`;
+    })
+    .join("");
 }
 
 function renderTrendChart(trend: DashboardSummary["trend"]): string {

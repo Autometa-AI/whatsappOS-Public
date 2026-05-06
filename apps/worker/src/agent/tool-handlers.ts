@@ -191,7 +191,7 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
         sql`UPDATE leads SET escalated = true WHERE id = ${ctx.agentContext.leadId}::uuid`,
       );
     });
-    // Post a Slack alert in #leads-test so a human can pick it up.
+
     const brokRows = await ctx.db
       .select({
         slackLeadsChannelId: brokerages.slackLeadsChannelId,
@@ -200,11 +200,49 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       .where(sql`${brokerages.id} = ${ctx.agentContext.brokerageId}`)
       .limit(1);
     const channelId = brokRows[0]?.slackLeadsChannelId;
+
+    // Pull lead profile + last 6 turns for Slack context. The human agent
+    // can scan the card and pick up the conversation without opening
+    // anything else.
     const leadRows = await ctx.db
-      .select({ phone: leads.phone, name: leads.name })
+      .select({
+        phone: leads.phone,
+        name: leads.name,
+        budgetMax: leads.budgetMax,
+        area: leads.areaPreference,
+        bedrooms: leads.bedrooms,
+        timeline: leads.timeline,
+        financing: leads.financing,
+      })
       .from(leads)
       .where(sql`${leads.id} = ${ctx.agentContext.leadId}`)
       .limit(1);
+    const lead = leadRows[0];
+
+    const recentTurns = ctx.agentContext.recentMessages
+      .slice(-6)
+      .map((m) => {
+        const who = m.direction === "inbound" ? "Lead" : m.direction === "outbound" ? "Bot" : "•";
+        const text = m.bodyAnonymized ? "(deleted)" : m.body;
+        return `*${who}:* ${text.length > 220 ? `${text.slice(0, 220)}…` : text}`;
+      })
+      .join("\n");
+
+    const profile = lead
+      ? [
+          lead.area ? `Area: *${lead.area}*` : null,
+          lead.bedrooms ? `Beds: *${lead.bedrooms}*` : null,
+          lead.budgetMax ? `Budget: *AED ${Number(lead.budgetMax).toLocaleString()}*` : null,
+          lead.timeline ? `Timeline: *${lead.timeline}*` : null,
+          lead.financing ? `Financing: *${lead.financing}*` : null,
+        ]
+          .filter(Boolean)
+          .join("  ·  ") || "_(no fields captured yet)_"
+      : "";
+
+    const dashOrigin = process.env.RAILWAY_PUBLIC_URL ?? "http://localhost:8080";
+    const threadUrl = `${dashOrigin}/chat/${encodeURIComponent(lead?.phone ?? "")}`;
+
     if (channelId) {
       try {
         await postToChannel({
@@ -218,18 +256,37 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
             {
               type: "section",
               fields: [
-                { type: "mrkdwn", text: `*Reason*\n${reason}` },
                 {
                   type: "mrkdwn",
-                  text: `*Lead*\n${leadRows[0]?.name ?? "Anonymous"} · ${leadRows[0]?.phone ?? "(unknown)"}`,
+                  text: `*Lead*\n${lead?.name ?? "Anonymous"}\n${lead?.phone ?? "(unknown)"}`,
                 },
-                { type: "mrkdwn", text: `*Summary*\n${summary}` },
+                { type: "mrkdwn", text: `*Reason*\n${reason}` },
+              ],
+            },
+            { type: "section", text: { type: "mrkdwn", text: `*Profile so far*\n${profile}` } },
+            { type: "section", text: { type: "mrkdwn", text: `*Why bot escalated*\n${summary}` } },
+            { type: "divider" },
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: `*Last ${ctx.agentContext.recentMessages.slice(-6).length} turns*\n${recentTurns || "_(none)_"}`,
+              },
+            },
+            {
+              type: "actions",
+              elements: [
+                {
+                  type: "button",
+                  text: { type: "plain_text", text: "Open full thread" },
+                  url: threadUrl,
+                  action_id: `open_thread:${ctx.agentContext.conversationId}`,
+                },
               ],
             },
           ],
         });
       } catch (err) {
-        // Slack outage shouldn't fail the agent loop — log and continue.
         return {
           escalated: true,
           reason,

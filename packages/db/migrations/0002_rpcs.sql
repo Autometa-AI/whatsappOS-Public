@@ -40,6 +40,13 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 BEGIN
+  -- Area is a HARD filter when provided. We do not return cross-area
+  -- "close" matches because the bot has historically misframed those as
+  -- "close to <requested area>" — they aren't, and the lead asked for a
+  -- specific neighborhood. Same for transaction (sale vs rent) and
+  -- bedrooms when provided. Budget is the only soft filter (±10%) since
+  -- "around X" is conversational. (Patched 2026-05-06; original spec
+  -- treated area/bedrooms as scoring signals, which was wrong.)
   RETURN QUERY
   SELECT
     l.id,
@@ -55,15 +62,16 @@ BEGIN
     l.status,
     l.description,
     (
-      (CASE WHEN p_area IS NULL OR lower(l.area) = lower(p_area) THEN 3 ELSE 0 END) +
-      (CASE WHEN p_bedrooms IS NULL OR l.bedrooms = p_bedrooms THEN 2 ELSE 0 END) +
-      (CASE WHEN p_budget_max IS NULL OR l.price_aed <= p_budget_max THEN 1 ELSE 0 END)
+      (CASE WHEN p_budget_max IS NULL OR l.price_aed <= p_budget_max THEN 2 ELSE 0 END) +
+      (CASE WHEN p_budget_min IS NULL OR l.price_aed >= p_budget_min THEN 1 ELSE 0 END)
     )::numeric AS match_score
   FROM public.listings l
   WHERE l.brokerage_id = p_brokerage_id
     AND l.status = 'active'
+    AND (p_area IS NULL OR lower(l.area) = lower(p_area))
     AND (p_transaction IS NULL OR l.transaction = p_transaction)
-    AND (p_budget_min IS NULL OR l.price_aed >= p_budget_min)
+    AND (p_bedrooms IS NULL OR l.bedrooms = p_bedrooms)
+    AND (p_budget_min IS NULL OR l.price_aed >= p_budget_min * 0.9)
     AND (p_budget_max IS NULL OR l.price_aed <= p_budget_max * 1.1)
   ORDER BY match_score DESC, l.price_aed ASC
   LIMIT 5;
