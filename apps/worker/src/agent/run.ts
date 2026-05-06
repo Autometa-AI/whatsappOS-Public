@@ -97,39 +97,42 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
     return await sendTemplate(db, log, ctx, "human_handoff_ack");
   }
 
-  // 4a. Consent gate (when current_step is awaiting_consent)
-  if (ctx.currentStep === "awaiting_consent") {
-    const route = await handleConsentGate({
-      ctx,
-      inboundBody: normalized.effectiveBody,
-      db,
-      log,
-    });
-    if (route.kind === "send_welcome" || route.kind === "send_short_gate") {
-      return await sendTemplate(db, log, ctx, route.templateKey);
-    }
-    if (route.kind === "ack_human") {
-      return await sendTemplate(db, log, ctx, route.templateKey);
-    }
-    if (route.kind === "ack_opt_out") {
-      return await sendTemplate(db, log, ctx, route.templateKey);
-    }
-    // route.kind === 'proceed_ai' — fall through into the agent loop.
-    // refresh ctx now that consent.ts updated current_step/handler
-    const refreshed = await loadAgentContext(db, conversationId);
-    Object.assign(ctx, refreshed);
-  } else {
-    // 4b. 9-step pre-check chain
-    const pre = await runPreChecks({
-      ctx,
-      inboundBody: normalized.effectiveBody,
-      db,
-      log,
-    });
-    if (pre.shortCircuit) {
-      if (pre.replyTemplateKey) {
-        return await sendTemplate(db, log, ctx, pre.replyTemplateKey);
+  // 4. Pre-checks ALWAYS run first — STOP regex, opted_out, ai_paused, and
+  //    spam are compliance-critical and must execute regardless of consent
+  //    state. The chain returns shortCircuit=true with reason='consent_pending'
+  //    when the conversation is awaiting consent, at which point we route to
+  //    the consent gate. (Bug previously: consent gate ran before pre-checks
+  //    for new conversations, so STOP-as-first-message bypassed the STOP
+  //    regex entirely.)
+  const pre = await runPreChecks({
+    ctx,
+    inboundBody: normalized.effectiveBody,
+    db,
+    log,
+  });
+  if (pre.shortCircuit) {
+    if (pre.reason === "consent_pending") {
+      const route = await handleConsentGate({
+        ctx,
+        inboundBody: normalized.effectiveBody,
+        db,
+        log,
+      });
+      if (
+        route.kind === "send_welcome" ||
+        route.kind === "send_short_gate" ||
+        route.kind === "ack_human" ||
+        route.kind === "ack_opt_out"
+      ) {
+        return await sendTemplate(db, log, ctx, route.templateKey);
       }
+      // route.kind === 'proceed_ai' — fall through into the agent loop after
+      // refreshing context (consent.ts updated current_step/handler).
+      const refreshed = await loadAgentContext(db, conversationId);
+      Object.assign(ctx, refreshed);
+    } else if (pre.replyTemplateKey) {
+      return await sendTemplate(db, log, ctx, pre.replyTemplateKey);
+    } else {
       return { kind: "silent", reason: pre.reason };
     }
   }

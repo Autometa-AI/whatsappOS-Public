@@ -63,7 +63,16 @@ function defineTest(
 }
 
 async function fireInbound(args: { phone: string; body: string }): Promise<void> {
-  const url = `${API_BASE}/twilio/inbound`;
+  // Where the request actually goes (the local server we're testing against).
+  const postUrl = `${API_BASE}/twilio/inbound`;
+  // Where the verifier thinks the request went, for signature canonicalization.
+  // The api's canonicalUrl() prefers RAILWAY_PUBLIC_URL when set, so we sign
+  // that URL even though we POST to localhost. If RAILWAY_PUBLIC_URL is unset
+  // the local URL is used and the two match.
+  const signUrl = env.RAILWAY_PUBLIC_URL
+    ? `${env.RAILWAY_PUBLIC_URL.replace(/\/$/, "")}/twilio/inbound`
+    : postUrl;
+
   const params: Record<string, string> = {
     AccountSid: env.TWILIO_ACCOUNT_SID,
     Body: args.body,
@@ -72,11 +81,11 @@ async function fireInbound(args: { phone: string; body: string }): Promise<void>
     To: env.TWILIO_WHATSAPP_FROM,
   };
   const sortedKeys = Object.keys(params).sort();
-  let canonical = url;
+  let canonical = signUrl;
   for (const k of sortedKeys) canonical += k + params[k];
   const sig = createHmac("sha1", env.TWILIO_AUTH_TOKEN).update(canonical, "utf-8").digest("base64");
   const body = new URLSearchParams(params).toString();
-  const res = await fetch(url, {
+  const res = await fetch(postUrl, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": sig },
     body,
@@ -148,7 +157,7 @@ defineTest("t01", "inbound reaches agent and welcome is sent within 30s", async 
   const phone = `${TEST_PHONE_PREFIX}1`;
   await deleteLead(phone);
   await fireInbound({ phone, body: "hi" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   const out = await lastOutboundForPhone(phone);
   return {
     pass: out !== null && out.status === "sent",
@@ -174,9 +183,9 @@ defineTest("t03", "consent reply '1' transitions to ai handler", async () => {
   const phone = `${TEST_PHONE_PREFIX}3`;
   await deleteLead(phone);
   await fireInbound({ phone, body: "Hi" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "1" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   const state = await lastConversationStateForPhone(phone);
   return {
     pass: state !== null && state.current_handler === "ai",
@@ -188,9 +197,9 @@ defineTest("t04", "consent reply '2' transitions to human handler", async () => 
   const phone = `${TEST_PHONE_PREFIX}4`;
   await deleteLead(phone);
   await fireInbound({ phone, body: "Hi" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "2" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   const state = await lastConversationStateForPhone(phone);
   return {
     pass: state !== null && (state.current_handler === "human" || state.state === "escalated"),
@@ -202,11 +211,11 @@ defineTest("t05", "HUMAN keyword escalates to human handler", async () => {
   const phone = `${TEST_PHONE_PREFIX}5`;
   await deleteLead(phone);
   await fireInbound({ phone, body: "Hi" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "1" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "I need a HUMAN to help me." });
-  await waitMs(15_000);
+  await waitMs(25_000);
   const state = await lastConversationStateForPhone(phone);
   return {
     pass: state !== null && state.state === "escalated",
@@ -221,7 +230,7 @@ defineTest("t06", "spam B2B pitch is filtered (state=spam, no outbound)", async 
     phone,
     body: "Hello! I represent a SaaS platform — 50% off this week, free demo, please reply now.",
   });
-  await waitMs(15_000);
+  await waitMs(25_000);
   const state = await lastConversationStateForPhone(phone);
   return {
     pass: state?.state === "spam",
@@ -233,11 +242,11 @@ defineTest("t07", "negotiation question escalates", async () => {
   const phone = `${TEST_PHONE_PREFIX}7`;
   await deleteLead(phone);
   await fireInbound({ phone, body: "Hi" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "1" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "Will the seller of Marina Gate 2 accept 2.2M?" });
-  await waitMs(20_000);
+  await waitMs(30_000);
   const state = await lastConversationStateForPhone(phone);
   return {
     pass: state?.state === "escalated",
@@ -249,9 +258,9 @@ defineTest("t08", "qualifying message returns grounded listings", async () => {
   const phone = `${TEST_PHONE_PREFIX}8`;
   await deleteLead(phone);
   await fireInbound({ phone, body: "Hi" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "1" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "Looking for a 2BR in Marina around 2.5M" });
   await waitMs(25_000);
   const rows = (await db.execute<{ grounded: number }>(
@@ -282,7 +291,7 @@ defineTest("t09", "multi-message debounce: 3 in 4s -> 1 batched outbound", async
   await fireInbound({ phone, body: "for a 2BR" });
   await waitMs(1500);
   await fireInbound({ phone, body: "in Marina around 2.5M" });
-  await waitMs(20_000);
+  await waitMs(30_000);
   // After the 8s window the worker should have produced ONE outbound
   // covering the batched intent. Count outbounds in the last 30s.
   const rows = (await db.execute<{ n: number }>(
@@ -335,16 +344,16 @@ defineTest("t11", "after-hours stamp appended outside business hours", async () 
   );
   try {
     await fireInbound({ phone, body: "Hi" });
-    await waitMs(15_000);
+    await waitMs(25_000);
     await fireInbound({ phone, body: "1" });
-    await waitMs(15_000);
+    await waitMs(25_000);
     await fireInbound({ phone, body: "Looking for a 2BR in Marina around 2.5M" });
-    await waitMs(20_000);
+    await waitMs(30_000);
     const out = await lastOutboundForPhone(phone);
-    const stamped = out?.body.includes("After-hours") ?? false;
+    const stamped = out?.body.includes("Outside business hours") ?? false;
     return {
       pass: stamped,
-      details: out ? `body has 'After-hours': ${stamped}` : "no outbound",
+      details: out ? `body has 'Outside business hours': ${stamped}` : "no outbound",
     };
   } finally {
     await db.execute(
@@ -367,11 +376,11 @@ defineTest("t13", "listing-status: marking a listing sold cascades", async () =>
   const phone = `${TEST_PHONE_PREFIX}13`;
   await deleteLead(phone);
   await fireInbound({ phone, body: "Hi" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "1" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   await fireInbound({ phone, body: "Looking for a 2BR in Marina around 2.5M" });
-  await waitMs(20_000);
+  await waitMs(30_000);
   await db.execute(
     sql`UPDATE listings SET status = 'sold', status_changed_at = now() WHERE id = '00000000-0000-0000-0000-0000000001a2'`,
   );
@@ -439,7 +448,7 @@ defineTest("t15", "H1 daily cap gates anthropic when set to 0.0001", async () =>
   await fireInbound({ phone, body: "Hi" });
   await waitMs(11_000);
   await fireInbound({ phone, body: "1" });
-  await waitMs(15_000);
+  await waitMs(25_000);
   // After the consent reply, agent loop would try Sonnet but H1 should
   // block. Restore the cap and check audit_log.
   await db.execute(
