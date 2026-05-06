@@ -53,17 +53,15 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
 
   const groundedListingIds = toolListings.map((l) => l.id);
 
-  // Build a set of allowed prices and buildings (those returned by tools this
-  // turn). Layer 1 lets through any price/building that matches.
-  const allowedPrices = new Set<string>();
+  // Build a set of allowed price NUMBERS (in raw AED) for every listing the
+  // tools returned this turn. Layer 1 lets through any price string the bot
+  // writes whose numeric value matches one of these — regardless of the
+  // formatting (full "2,700,000" / shorthand "2.7M" / decimal "2.7m").
+  const allowedPriceValues = new Set<number>();
   const allowedBuildings = new Set<string>();
   for (const l of toolListings) {
     if (typeof l.priceAed === "number") {
-      // Format both raw and rounded variants (e.g., 2,350,000 / 2.35M).
-      const raw = Math.round(l.priceAed).toLocaleString().replace(/,/g, "");
-      allowedPrices.add(raw);
-      allowedPrices.add(`${raw.slice(0, -6)}M`);
-      allowedPrices.add(Math.round(l.priceAed).toLocaleString());
+      allowedPriceValues.add(Math.round(l.priceAed));
     }
     if (l.building) allowedBuildings.add(l.building.toLowerCase());
   }
@@ -71,8 +69,8 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
   const ungroundedPrices: string[] = [];
   for (const m of body.matchAll(PRICE_REGEX)) {
     const captured = (m[1] ?? "").trim();
-    const raw = captured.replace(/[,\s]/g, "").toUpperCase();
-    if (!allowedPrices.has(raw) && !allowedPrices.has(captured)) {
+    const value = parsePriceToken(captured);
+    if (value === null || !allowedPriceValues.has(value)) {
       ungroundedPrices.push(m[0].trim());
     }
   }
@@ -118,6 +116,24 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
     groundedListingIds,
     afterHoursStamped,
   };
+}
+
+/**
+ * Parse a price token into raw AED. Accepts:
+ *   "2,700,000" / "2700000" / "2.7M" / "2.7m" / "95K" / "95k"
+ * Returns null on any value the regex matched but we can't normalize.
+ * Numbers are rounded to integer AED for set-membership checks.
+ */
+function parsePriceToken(token: string): number | null {
+  const normalized = token.replace(/[\s,]/g, "").toUpperCase();
+  if (!normalized) return null;
+  const m = normalized.match(/^(\d+(?:\.\d+)?)([MK]?)$/);
+  if (!m) return null;
+  const base = Number(m[1]);
+  if (!Number.isFinite(base)) return null;
+  if (m[2] === "M") return Math.round(base * 1_000_000);
+  if (m[2] === "K") return Math.round(base * 1_000);
+  return Math.round(base);
 }
 
 function appendAfterHoursStamp(ctx: AgentContext, now: Date): string | null {

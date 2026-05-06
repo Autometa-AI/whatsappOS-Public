@@ -543,6 +543,74 @@ defineTest("t18", "twilio inbound rejects bad signature with 403", async () => {
 });
 
 // ============================================================================
+// Regression tests (added after the original 18 to lock in fixes for bugs
+// surfaced via live testing. These cover behavior that was wrong before
+// the fixes shipped, and would silently regress without explicit coverage.)
+// ============================================================================
+
+defineTest(
+  "t19",
+  "regression: get_matching_listings is a HARD area filter (no Marina rentals -> 0 rows)",
+  async () => {
+    // Direct RPC call. We have 0 rentals in Dubai Marina, only Business Bay.
+    // Before the 0003 migration, the RPC would fall through and return
+    // Business Bay anyway (with low match_score). Now it must return zero.
+    const rows = (await db.execute<{ count: number }>(
+      sql`
+        SELECT COUNT(*)::int AS count FROM get_matching_listings(
+          ${env.DEMO_BROKERAGE_ID}::uuid,
+          'Dubai Marina',
+          NULL,
+          NULL,
+          NULL,
+          'rent'
+        )
+      `,
+    )) as unknown as Array<{ count: number } & Record<string, unknown>>;
+    const count = Number(rows[0]?.count ?? -1);
+    return {
+      pass: count === 0,
+      details: `marina rentals returned: ${count} (expected 0)`,
+    };
+  },
+);
+
+defineTest(
+  "t20",
+  "regression: after-hours stamp appears EXACTLY once per outbound (no double-stamping)",
+  async () => {
+    // Force after-hours, drive a 3-turn conversation, count occurrences of
+    // 'Outside business hours' in the last outbound. Before the prompt fix
+    // the system instructed Sonnet to ALSO add the stamp, so post-checks
+    // produced messages with the stamp twice.
+    await db.execute(
+      sql`UPDATE brokerages SET business_hours_start = '00:00', business_hours_end = '00:01' WHERE id = ${env.DEMO_BROKERAGE_ID}::uuid`,
+    );
+    try {
+      const phone = `${TEST_PHONE_PREFIX}20`;
+      await deleteLead(phone);
+      await fireInbound({ phone, body: "Hi" });
+      await waitMs(25_000);
+      await fireInbound({ phone, body: "1" });
+      await waitMs(25_000);
+      await fireInbound({ phone, body: "Looking for a 2BR in Marina around 2.5M" });
+      await waitMs(30_000);
+      const out = await lastOutboundForPhone(phone);
+      if (!out) return { pass: false, details: "no outbound" };
+      const matches = (out.body.match(/Outside business hours/g) ?? []).length;
+      return {
+        pass: matches === 1,
+        details: `stamp count = ${matches} (expected exactly 1)`,
+      };
+    } finally {
+      await db.execute(
+        sql`UPDATE brokerages SET business_hours_start = '10:00', business_hours_end = '20:00' WHERE id = ${env.DEMO_BROKERAGE_ID}::uuid`,
+      );
+    }
+  },
+);
+
+// ============================================================================
 // Runner
 // ============================================================================
 
