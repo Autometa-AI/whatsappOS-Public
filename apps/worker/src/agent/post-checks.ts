@@ -137,7 +137,7 @@ function appendAfterHoursStamp(ctx: AgentContext, now: Date): string | null {
     const start = ctx.brokerageInfo.businessHoursStart.slice(0, 5);
     const end = ctx.brokerageInfo.businessHoursEnd.slice(0, 5);
     if (local < start || local > end) {
-      return "(After-hours — your agent will confirm in the morning.)";
+      return "(Outside business hours. Your agent will confirm in the morning.)";
     }
   } catch {
     // ignore

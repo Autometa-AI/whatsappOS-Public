@@ -423,15 +423,17 @@ async function sendTemplate(
   const rows = (await db.execute<{ body: string }>(
     sql`SELECT body FROM message_templates
         WHERE template_key = ${templateKey}
+          AND brokerage_id = ${ctx.brokerageId}::uuid
           AND (language = ${ctx.language} OR language = 'en')
         ORDER BY (language = ${ctx.language}) DESC
         LIMIT 1`,
   )) as unknown as Array<{ body: string }>;
-  const body =
+  const rawBody =
     rows[0]?.body ??
     PLACEHOLDER_TEMPLATES[templateKey] ??
     PLACEHOLDER_TEMPLATES.fallback ??
     "Sorry, something went wrong.";
+  const body = await substituteTemplate(db, ctx.brokerageId, rawBody);
   const phone = await getLeadPhone(db, ctx.leadId);
   const result = await sendWhatsAppTwoPhase(db, {
     conversationId: ctx.conversationId,
@@ -441,6 +443,28 @@ async function sendTemplate(
   });
   if (override) return override;
   return { kind: "replied", messageId: result.messageId, twilioSid: result.twilioSid };
+}
+
+/**
+ * Substitutes the {{brokerage_name}} and {{rera_permit}} placeholders that
+ * appear in the welcome_consent_gate template. Other templates (viewing_*,
+ * listing_status_changed, etc.) use placeholders the agent fills in directly
+ * via tool calls; this helper only handles brokerage-level fields.
+ */
+async function substituteTemplate(
+  db: Database,
+  brokerageId: string,
+  body: string,
+): Promise<string> {
+  if (!body.includes("{{")) return body;
+  const rows = (await db.execute<{ name: string; rera_permit: string | null }>(
+    sql`SELECT name, rera_permit FROM brokerages WHERE id = ${brokerageId}::uuid LIMIT 1`,
+  )) as unknown as Array<{ name: string; rera_permit: string | null }>;
+  const b = rows[0];
+  if (!b) return body;
+  return body
+    .replaceAll("{{brokerage_name}}", b.name)
+    .replaceAll("{{rera_permit}}", b.rera_permit ?? "");
 }
 
 const PLACEHOLDER_TEMPLATES: Record<string, string> = {
