@@ -112,19 +112,35 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
     return { shortCircuit: true, reason: "handler_not_ai" };
   }
 
-  // Step 8: negotiation / out-of-scope
-  const neg = await classifyNegotiation(inboundBody, { log });
-  if (neg.category !== "ok") {
-    await escalateConversation(db, ctx.conversationId, ctx.leadId);
-    log.info("pre-check escalation category", {
-      conversation_id: ctx.conversationId,
-      category: neg.category,
-    });
-    return {
-      shortCircuit: true,
-      reason: "negotiation",
-      replyTemplateKey: "human_handoff_ack",
-    };
+  // Step 8: negotiation / out-of-scope.
+  //
+  // We DELIBERATELY only run this classifier once the lead has been
+  // qualified or is past matching. During the active qualification phase
+  // (greeting/qualifying/matching), the classifier has a high false-positive
+  // rate on budget statements like "around 2.5M" — Haiku flags them as
+  // negotiation even when the lead is just stating their budget. Sonnet's
+  // system prompt already instructs it to call escalate_to_human for true
+  // negotiation, so the agent loop handles the genuine cases correctly.
+  // Once the lead is matched/booking, the classifier is much more accurate
+  // because the conversation is firmly past budget elicitation.
+  const skipNegotiationCheck =
+    ctx.currentStep === "greeting" ||
+    ctx.currentStep === "qualifying" ||
+    ctx.currentStep === "matching";
+  if (!skipNegotiationCheck) {
+    const neg = await classifyNegotiation(inboundBody, { log });
+    if (neg.category !== "ok") {
+      await escalateConversation(db, ctx.conversationId, ctx.leadId);
+      log.info("pre-check escalation category", {
+        conversation_id: ctx.conversationId,
+        category: neg.category,
+      });
+      return {
+        shortCircuit: true,
+        reason: "negotiation",
+        replyTemplateKey: "human_handoff_ack",
+      };
+    }
   }
 
   // Step 9: prompt injection
