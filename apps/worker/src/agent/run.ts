@@ -146,6 +146,23 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
       cap_usd: daily.cap_usd,
     });
     await markAiPaused(db, ctx.brokerageId, "daily_spend_cap_hit");
+    await writeAudit(db, {
+      brokerageId: ctx.brokerageId,
+      eventType: "daily_spend_cap_hit",
+      actor: "system",
+      targetConversationId: ctx.conversationId,
+      metadata: { today_usd: daily.today_usd, cap_usd: daily.cap_usd },
+    });
+    captureEvent({
+      brokerageId: ctx.brokerageId,
+      event: "cap_hit",
+      properties: {
+        kind: "daily_spend",
+        today_usd: daily.today_usd,
+        cap_usd: daily.cap_usd,
+      },
+      log,
+    });
     return await sendTemplate(db, log, ctx, "ai_outage_fallback", {
       kind: "fallback",
       reason: "cap_hit",
@@ -159,6 +176,24 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
       cap_usd: hourly.cap_usd,
     });
     await escalateConversation(db, ctx.conversationId, ctx.leadId);
+    await writeAudit(db, {
+      brokerageId: ctx.brokerageId,
+      eventType: "per_conversation_cap_hit",
+      actor: "system",
+      targetConversationId: ctx.conversationId,
+      targetLeadId: ctx.leadId,
+      metadata: { last_hour_usd: hourly.last_hour_usd, cap_usd: hourly.cap_usd },
+    });
+    captureEvent({
+      brokerageId: ctx.brokerageId,
+      event: "cap_hit",
+      properties: {
+        kind: "per_conversation",
+        last_hour_usd: hourly.last_hour_usd,
+        cap_usd: hourly.cap_usd,
+      },
+      log,
+    });
     return await sendTemplate(db, log, ctx, "human_handoff_ack");
   }
 

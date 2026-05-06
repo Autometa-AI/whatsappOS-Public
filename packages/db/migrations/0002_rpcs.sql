@@ -346,6 +346,7 @@ AS $$
 DECLARE
   v_brokerage_id uuid;
   v_messages_anonymized integer;
+  v_redaction_phone text;
 BEGIN
   SELECT brokerage_id INTO v_brokerage_id
     FROM public.leads WHERE id = p_lead_id;
@@ -354,8 +355,14 @@ BEGIN
     RAISE EXCEPTION 'Lead % not found', p_lead_id;
   END IF;
 
+  -- Unique redaction phone per lead so the (brokerage_id, phone) unique
+  -- constraint holds across multiple PII deletions in the same brokerage.
+  -- (Patched 2026-05-07; original spec used literal '(redacted)' which
+  -- collided on the second deletion.)
+  v_redaction_phone := '(redacted-' || p_lead_id::text || ')';
+
   UPDATE public.leads
-     SET phone = '(redacted)',
+     SET phone = v_redaction_phone,
          name = NULL,
          pii_deleted_at = COALESCE(pii_deleted_at, now())
    WHERE id = p_lead_id;
@@ -381,7 +388,10 @@ BEGIN
     'pii_deletion_executed',
     p_actor,
     p_lead_id,
-    jsonb_build_object('messages_anonymized', v_messages_anonymized)
+    jsonb_build_object(
+      'messages_anonymized', v_messages_anonymized,
+      'redacted_phone', v_redaction_phone
+    )
   );
 
   RETURN jsonb_build_object(

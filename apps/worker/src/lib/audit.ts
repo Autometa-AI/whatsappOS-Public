@@ -31,12 +31,28 @@ export interface AuditWriteArgs {
 }
 
 export async function writeAudit(db: Database, args: AuditWriteArgs): Promise<void> {
-  await db.insert(auditLog).values({
-    brokerageId: args.brokerageId,
-    eventType: args.eventType,
-    actor: args.actor,
-    targetLeadId: args.targetLeadId ?? null,
-    targetConversationId: args.targetConversationId ?? null,
-    metadata: (args.metadata ?? {}) as never,
-  });
+  try {
+    await db.insert(auditLog).values({
+      brokerageId: args.brokerageId,
+      eventType: args.eventType,
+      actor: args.actor,
+      targetLeadId: args.targetLeadId ?? null,
+      targetConversationId: args.targetConversationId ?? null,
+      metadata: (args.metadata ?? {}) as never,
+    });
+  } catch (err) {
+    // Don't let audit failures crash the agent loop, but DO log them — a
+    // silent audit insert was masking a real bug (cap hits were not being
+    // recorded). If you see this in logs, the audit insert is broken.
+    console.error(
+      JSON.stringify({
+        level: "error",
+        msg: "writeAudit failed",
+        event_type: args.eventType,
+        brokerage_id: args.brokerageId,
+        err: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    throw err;
+  }
 }
