@@ -622,8 +622,14 @@ export const auditLog = pgTable(
       ],
     }).notNull(),
     actor: text("actor"),
-    targetLeadId: uuid("target_lead_id").references(() => leads.id),
-    targetConversationId: uuid("target_conversation_id").references(() => conversations.id),
+    // ON DELETE SET NULL so an audit row outlives its target. Deletes of a
+    // lead or conversation should not be blocked by audit history; the
+    // event_type, actor, brokerage_id, metadata, and created_at remain
+    // meaningful even when the target id has been wiped.
+    targetLeadId: uuid("target_lead_id").references(() => leads.id, { onDelete: "set null" }),
+    targetConversationId: uuid("target_conversation_id").references(() => conversations.id, {
+      onDelete: "set null",
+    }),
     metadata: jsonb("metadata"),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
   },

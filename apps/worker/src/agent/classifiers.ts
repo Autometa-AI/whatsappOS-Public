@@ -84,19 +84,35 @@ export async function classifySpam(
 const NEGOTIATION_PROMPT = `You classify inbound WhatsApp messages to a Dubai real-estate AI receptionist.
 Output ONLY a JSON object: {"category": "negotiation"|"market_trends"|"mortgage"|"legal"|"commission"|"out_of_scope"|"ok"}
 
-The AI receptionist can ONLY handle: greeting, qualifying (budget/area/bedrooms/timeline/financing), answering questions about specific listings already in the database, and proposing viewing times.
+The AI receptionist CAN handle:
+- Greetings ("hi", "hello")
+- Qualifying questions about the lead's own preferences: budget, area, bedrooms, timeline, financing
+- Questions about specific listings already in the database (e.g. "is Marina Gate 2 still available?")
+- Proposing viewing times
 
-Anything else returns the appropriate category. "ok" means the message is in scope (qualification, listing question, or general greeting).
+It CANNOT handle:
+- "negotiation": asking the seller/agent to accept a LOWER price than listed (the lead is haggling on a specific listing's price)
+- "market_trends": questions about Dubai market direction, ROI, rental yields, neighborhood comparisons
+- "mortgage": questions about loans, financing approval, banks
+- "legal": questions about SPA clauses, RERA rules, residency, visas
+- "commission": questions about agent commission or fees the brokerage charges
+- "out_of_scope": anything else unrelated (cars, jobs, food, weather)
+
+CRITICAL: stating a budget (even a number like "2.5M" or "AED 2,000,000") is NOT negotiation — it's qualification. Only flag negotiation when the lead is explicitly asking to pay LESS than a price the bot has quoted, OR using haggling language ("can you do better", "what's your best price", "will they accept").
 
 Examples:
-- "Will the seller accept 2.2M?" -> {"category":"negotiation"}
+- "Will the seller accept 2.2M for Marina Gate 2?" -> {"category":"negotiation"}  (haggling on a listed price)
+- "Can you do any better on Marina Gate 1?" -> {"category":"negotiation"}
+- "Looking for a 2BR in Marina around 2.5M" -> {"category":"ok"}  (stating budget = qualification)
+- "My budget is AED 3,000,000" -> {"category":"ok"}
+- "Show me 2BR sales under 2M" -> {"category":"ok"}
 - "What's the Dubai market doing this year?" -> {"category":"market_trends"}
 - "Can I get a mortgage from Emirates NBD?" -> {"category":"mortgage"}
 - "Can I write into the SPA that I get the parking?" -> {"category":"legal"}
 - "What's your commission?" -> {"category":"commission"}
 - "Do you sell cars too?" -> {"category":"out_of_scope"}
-- "Looking for a 2BR in Marina" -> {"category":"ok"}
-- "Hi" -> {"category":"ok"}`;
+- "Hi" -> {"category":"ok"}
+- "I'd like to view Marina Gate 1 on Sunday at 5pm" -> {"category":"ok"}`;
 
 export type NegotiationCategory =
   | "negotiation"
