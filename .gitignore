@@ -22,6 +22,7 @@ auth.json
 .claude/settings.local.json
 .claude/.cache/
 .claude/projects/
+.claude/worktrees/
 
 # 1Password local
 .op/
