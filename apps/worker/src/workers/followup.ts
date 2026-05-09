@@ -74,8 +74,10 @@ async function runOnce(db: Database, log: Logger): Promise<void> {
       FROM follow_up_queue fq
       INNER JOIN conversations c ON c.id = fq.conversation_id
       INNER JOIN leads ld ON ld.id = fq.lead_id
+      INNER JOIN brokerages b ON b.id = c.brokerage_id
       WHERE fq.status = 'pending'
         AND fq.due_at <= now()
+        AND NOT b.ai_paused  -- skip paused brokerages: full pause stops lead-facing follow-ups
       ORDER BY fq.due_at
       LIMIT 25
     `,

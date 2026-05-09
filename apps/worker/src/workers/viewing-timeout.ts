@@ -98,6 +98,7 @@ async function runOnce(db: Database, log: Logger): Promise<void> {
         AND v.status IN ('proposed','rescheduled')
         AND vc.timeout_at <= now()
         AND vc.timeout_at > now() - interval '6 hours'
+        AND NOT b.ai_paused  -- skip paused brokerages: full pause stops lead-facing escalations
       LIMIT 50
     `,
   )) as unknown as PendingRow[];

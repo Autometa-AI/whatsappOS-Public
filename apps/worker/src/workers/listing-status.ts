@@ -71,8 +71,10 @@ async function runOnce(db: Database, log: Logger): Promise<void> {
         l.status,
         l.status_changed_at
       FROM listings l
+      INNER JOIN brokerages b ON b.id = l.brokerage_id
       WHERE l.status IN ('sold','reserved','off_market')
         AND l.status_changed_at > now() - interval '5 minutes'
+        AND NOT b.ai_paused  -- skip paused brokerages: full pause stops lead-facing notifications
         AND NOT EXISTS (
           SELECT 1 FROM listing_status_changes lsc
           WHERE lsc.listing_id = l.id
