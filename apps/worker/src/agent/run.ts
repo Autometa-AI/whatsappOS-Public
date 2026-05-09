@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { type Database, brokerages, conversations, messages, sql } from "@whatsappos/db";
+import { type Database, brokerages, conversations, leads, messages, sql } from "@whatsappos/db";
 import { type AgentContext, type AgentResult, type Logger, getEnv } from "@whatsappos/shared";
 import { callAnthropicWithRetry } from "../lib/anthropic";
 import { writeAudit } from "../lib/audit";
@@ -10,6 +10,7 @@ import {
 } from "../lib/cost";
 import { loadAgentContext } from "../lib/db";
 import { captureEvent } from "../lib/posthog";
+import { postToChannel } from "../lib/slack";
 import { sendWhatsAppTwoPhase } from "../lib/twilio";
 import { handleConsentGate } from "./consent";
 import { normalizeInbound, persistDetectedLanguage } from "./input-normalize";
@@ -110,6 +111,7 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
     db,
     log,
   });
+  let implicitConsentDisclosure = false;
   if (pre.shortCircuit) {
     if (pre.reason === "consent_pending") {
       const route = await handleConsentGate({
@@ -128,6 +130,7 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
       }
       // route.kind === 'proceed_ai' — fall through into the agent loop after
       // refreshing context (consent.ts updated current_step/handler).
+      implicitConsentDisclosure = route.implicit;
       const refreshed = await loadAgentContext(db, conversationId);
       Object.assign(ctx, refreshed);
     } else if (pre.replyTemplateKey) {
@@ -198,7 +201,15 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
   }
 
   // 6. Build prompt + messages
-  const systemPrompt = buildSystemPrompt({ ctx });
+  let systemPrompt = buildSystemPrompt({ ctx });
+  if (implicitConsentDisclosure) {
+    // Lead skipped the welcome menu and went straight to a substantive
+    // request. Open with one short line acknowledging you're the AI
+    // receptionist before answering the question they actually asked.
+    systemPrompt += `\n\n## This turn only
+
+The lead has not seen the welcome menu. Open your reply with one short line: identify yourself as the AI receptionist for the brokerage and note that an agent will take over once free. Then immediately address what they asked. Do not paste the menu; do not ask them to pick 1 or 2.`;
+  }
   const baseMessages = buildMessages({ ctx });
 
   // 7. Tool-use loop
@@ -218,8 +229,19 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
       response = await callAnthropicWithRetry(
         {
           model: env.ANTHROPIC_MODEL_BRAIN,
-          max_tokens: 1024,
-          system: systemPrompt,
+          // Bot replies are typically <150 words; capping max_tokens lower
+          // both speeds up generation and discourages rambling.
+          max_tokens: 512,
+          // Cache the system prompt for 5min — same prompt across every
+          // conversation in this brokerage, so we get a ~10x reduction in
+          // input cost after the first call within the cache window.
+          system: [
+            {
+              type: "text",
+              text: systemPrompt,
+              cache_control: { type: "ephemeral" },
+            },
+          ],
           tools: TOOLS,
           messages: convMessages,
         },
@@ -255,12 +277,23 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
         content: response.content as Anthropic.Messages.ContentBlock[],
       });
 
+      // Dispatch all tools in this turn in parallel. They're independent —
+      // mark_qualified writes to leads, get_matching_listings reads listings,
+      // propose_viewing_slots reads brokerages — none read each other's
+      // outputs in the same turn. Sequential was costing 1-3s per extra tool.
+      const dispatched = await Promise.all(
+        toolUses.map(async (tu) => {
+          const out = await dispatchTool(
+            tu.name,
+            (tu.input ?? {}) as Record<string, unknown>,
+            { db, agentContext: ctx },
+          );
+          return { tu, out };
+        }),
+      );
+
       const toolResults: Anthropic.Messages.ToolResultBlockParam[] = [];
-      for (const tu of toolUses) {
-        const out = await dispatchTool(tu.name, (tu.input ?? {}) as Record<string, unknown>, {
-          db,
-          agentContext: ctx,
-        });
+      for (const { tu, out } of dispatched) {
         agentActionLog.push({ tool: tu.name, input: tu.input, output: out });
         // If the dispatcher returned listings, capture them for grounding.
         const maybe = out as {
@@ -320,10 +353,24 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
   }
 
   // 8. Post-checks (layer 1 regex + after-hours stamp + audit fields)
+  // Extract any budget numbers Sonnet set THIS turn via mark_qualified;
+  // ctx.leadSummary was loaded before the agent loop ran, so these may not
+  // be reflected yet, but the bot legitimately echoes them in its summary.
+  const extraAllowedPrices: number[] = [];
+  for (const entry of agentActionLog) {
+    if (entry.tool === "mark_qualified" && entry.input && typeof entry.input === "object") {
+      const inp = entry.input as { budget_max?: unknown; budget_min?: unknown };
+      const max = typeof inp.budget_max === "number" ? inp.budget_max : Number(inp.budget_max);
+      const min = typeof inp.budget_min === "number" ? inp.budget_min : Number(inp.budget_min);
+      if (Number.isFinite(max)) extraAllowedPrices.push(max);
+      if (Number.isFinite(min)) extraAllowedPrices.push(min);
+    }
+  }
   const post = runPostChecks({
     ctx,
     body: finalText,
     toolListings: toolListingsAccumulator,
+    extraAllowedPrices,
     log,
   });
   if (!post.ok) {
@@ -332,6 +379,16 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
       reason: post.reason,
     });
     await escalateConversation(db, ctx.conversationId, ctx.leadId);
+    // Alert the brokerage's leads channel so a human can pick up. Without
+    // this, post-check escalations were silent — the lead got the handoff
+    // template but no one knew they had to act.
+    await postPostCheckEscalationAlert({
+      db,
+      log,
+      ctx,
+      reason: post.reason ?? "ungrounded_claim",
+      blockedDraft: finalText,
+    });
     return await sendTemplate(db, log, ctx, "human_handoff_ack");
   }
 
@@ -503,6 +560,124 @@ async function substituteTemplate(
   return body
     .replaceAll("{{brokerage_name}}", b.name)
     .replaceAll("{{rera_permit}}", b.rera_permit ?? "");
+}
+
+/**
+ * Posts a Slack alert when the post-check guard escalates a Sonnet reply
+ * (e.g. ungrounded price, sqft, or building name). The lead receives the
+ * human_handoff_ack template, but without this Slack alert no human knows
+ * to pick up the conversation. Errors are logged and swallowed — Slack
+ * outages must not block the outbound to the lead.
+ */
+async function postPostCheckEscalationAlert(args: {
+  db: Database;
+  log: Logger;
+  ctx: AgentContext;
+  reason: string;
+  blockedDraft: string;
+}): Promise<void> {
+  const { db, log, ctx, reason, blockedDraft } = args;
+  try {
+    const brokRows = (await db.execute<{ slack_leads_channel_id: string | null }>(
+      sql`SELECT slack_leads_channel_id FROM brokerages WHERE id = ${ctx.brokerageId}::uuid LIMIT 1`,
+    )) as unknown as Array<{ slack_leads_channel_id: string | null }>;
+    const channelId = brokRows[0]?.slack_leads_channel_id;
+    if (!channelId) {
+      log.warn("post-check alert: no leads channel configured", {
+        conversation_id: ctx.conversationId,
+      });
+      return;
+    }
+
+    const leadRows = await db
+      .select({
+        phone: leads.phone,
+        name: leads.name,
+        budgetMax: leads.budgetMax,
+        area: leads.areaPreference,
+        bedrooms: leads.bedrooms,
+        timeline: leads.timeline,
+        financing: leads.financing,
+      })
+      .from(leads)
+      .where(sql`${leads.id} = ${ctx.leadId}`)
+      .limit(1);
+    const lead = leadRows[0];
+
+    const recentTurns = ctx.recentMessages
+      .slice(-6)
+      .map((m) => {
+        const who = m.direction === "inbound" ? "Lead" : m.direction === "outbound" ? "Bot" : "•";
+        const text = m.bodyAnonymized ? "(deleted)" : m.body;
+        return `*${who}:* ${text.length > 220 ? `${text.slice(0, 220)}…` : text}`;
+      })
+      .join("\n");
+
+    const profile = lead
+      ? [
+          lead.area ? `Area: *${lead.area}*` : null,
+          lead.bedrooms ? `Beds: *${lead.bedrooms}*` : null,
+          lead.budgetMax ? `Budget: *AED ${Number(lead.budgetMax).toLocaleString()}*` : null,
+          lead.timeline ? `Timeline: *${lead.timeline}*` : null,
+          lead.financing ? `Financing: *${lead.financing}*` : null,
+        ]
+          .filter(Boolean)
+          .join("  ·  ") || "_(no fields captured yet)_"
+      : "";
+
+    const dashOrigin = process.env.RAILWAY_PUBLIC_URL ?? "http://localhost:8080";
+    const threadUrl = `${dashOrigin}/chat/${encodeURIComponent(lead?.phone ?? "")}`;
+    const truncatedDraft =
+      blockedDraft.length > 280 ? `${blockedDraft.slice(0, 280)}…` : blockedDraft;
+
+    await postToChannel({
+      channelId,
+      text: `Lead needs a human (post-check blocked: ${reason})`,
+      blocks: [
+        {
+          type: "header",
+          text: { type: "plain_text", text: "Lead needs a human (auto-blocked)" },
+        },
+        {
+          type: "section",
+          fields: [
+            {
+              type: "mrkdwn",
+              text: `*Lead*\n${lead?.name ?? "Anonymous"}\n${lead?.phone ?? "(unknown)"}`,
+            },
+            { type: "mrkdwn", text: `*Reason*\npost-check: ${reason}` },
+          ],
+        },
+        { type: "section", text: { type: "mrkdwn", text: `*Profile so far*\n${profile}` } },
+        { type: "section", text: { type: "mrkdwn", text: `*Bot draft (blocked)*\n${truncatedDraft}` } },
+        { type: "divider" },
+        {
+          type: "section",
+          text: {
+            type: "mrkdwn",
+            text: `*Last ${ctx.recentMessages.slice(-6).length} turns*\n${recentTurns || "_(none)_"}`,
+          },
+        },
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Open full thread" },
+              url: threadUrl,
+              action_id: `open_thread:${ctx.conversationId}`,
+            },
+          ],
+        },
+      ],
+      log,
+    });
+  } catch (err) {
+    log.error("post-check escalation slack alert failed", {
+      conversation_id: ctx.conversationId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 const PLACEHOLDER_TEMPLATES: Record<string, string> = {

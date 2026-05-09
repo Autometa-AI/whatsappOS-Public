@@ -88,19 +88,25 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
     return { shortCircuit: true, reason: "spam" };
   }
 
-  // Step 5: consent gate is handled in consent.ts BEFORE pre-checks for
-  // conversations whose current_step is awaiting_consent. If we got here
-  // and current_step is still awaiting_consent, the orchestrator will route
-  // to consent.ts directly. This step is essentially a no-op marker.
-  if (ctx.currentStep === "awaiting_consent") {
-    return { shortCircuit: true, reason: "consent_pending" };
-  }
-
-  // Step 6: HUMAN keyword
+  // Step 5 (moved above consent gate): HUMAN keyword. A lead asking for a
+  // human on their FIRST message should escalate immediately, not get
+  // routed through the consent menu. STOP already runs before consent
+  // (step 1); HUMAN follows the same precedence rule.
   if (HUMAN_REGEX.test(inboundBody)) {
-    await escalateConversation(db, ctx.conversationId, ctx.leadId);
+    await escalateConversation(db, ctx.conversationId, ctx.leadId, {
+      brokerageId: ctx.brokerageId,
+      reason: "human_keyword",
+      inboundBody,
+      log,
+    });
     log.info("pre-check human keyword", { conversation_id: ctx.conversationId });
     return { shortCircuit: true, reason: "human_keyword", replyTemplateKey: "human_handoff_ack" };
+  }
+
+  // Step 6: consent gate routing. The orchestrator sees reason='consent_pending'
+  // and hands off to consent.ts.
+  if (ctx.currentStep === "awaiting_consent") {
+    return { shortCircuit: true, reason: "consent_pending" };
   }
 
   // Step 7: handler != 'ai'
@@ -130,7 +136,12 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
   if (!skipNegotiationCheck) {
     const neg = await classifyNegotiation(inboundBody, { log });
     if (neg.category !== "ok") {
-      await escalateConversation(db, ctx.conversationId, ctx.leadId);
+      await escalateConversation(db, ctx.conversationId, ctx.leadId, {
+        brokerageId: ctx.brokerageId,
+        reason: `negotiation:${neg.category}`,
+        inboundBody,
+        log,
+      });
       log.info("pre-check escalation category", {
         conversation_id: ctx.conversationId,
         category: neg.category,
@@ -147,6 +158,12 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
   const inj = await classifyInjection(inboundBody, { log });
   if (inj.injection) {
     log.warn("pre-check injection attempt", { conversation_id: ctx.conversationId });
+    await escalateConversation(db, ctx.conversationId, ctx.leadId, {
+      brokerageId: ctx.brokerageId,
+      reason: "prompt_injection",
+      inboundBody,
+      log,
+    });
     return {
       shortCircuit: true,
       reason: "prompt_injection",
@@ -277,6 +294,7 @@ async function escalateConversation(
   db: Database,
   conversationId: string,
   leadId: string,
+  meta?: { brokerageId: string; reason: string; inboundBody: string; log: Logger },
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.execute(
@@ -286,4 +304,115 @@ async function escalateConversation(
     );
     await tx.execute(sql`UPDATE leads SET escalated = true WHERE id = ${leadId}::uuid`);
   });
+  if (meta) {
+    await postPreCheckEscalationAlert({
+      db,
+      log: meta.log,
+      brokerageId: meta.brokerageId,
+      conversationId,
+      leadId,
+      reason: meta.reason,
+      inboundBody: meta.inboundBody,
+    });
+  }
+}
+
+/**
+ * Slack alert for escalations that originate from the pre-check chain
+ * (HUMAN keyword, negotiation classifier, prompt injection). Mirrors the
+ * card the escalate_to_human tool posts. Errors are logged and swallowed.
+ */
+async function postPreCheckEscalationAlert(args: {
+  db: Database;
+  log: Logger;
+  brokerageId: string;
+  conversationId: string;
+  leadId: string;
+  reason: string;
+  inboundBody: string;
+}): Promise<void> {
+  try {
+    const brokRows = await args.db
+      .select({ slackLeadsChannelId: brokerages.slackLeadsChannelId })
+      .from(brokerages)
+      .where(sql`${brokerages.id} = ${args.brokerageId}`)
+      .limit(1);
+    const channelId = brokRows[0]?.slackLeadsChannelId;
+    if (!channelId) {
+      args.log.warn("pre-check escalation alert: no leads channel configured", {
+        conversation_id: args.conversationId,
+      });
+      return;
+    }
+
+    const leadRows = await args.db
+      .select({
+        phone: leads.phone,
+        name: leads.name,
+        budgetMax: leads.budgetMax,
+        area: leads.areaPreference,
+        bedrooms: leads.bedrooms,
+        timeline: leads.timeline,
+        financing: leads.financing,
+      })
+      .from(leads)
+      .where(sql`${leads.id} = ${args.leadId}`)
+      .limit(1);
+    const lead = leadRows[0];
+
+    const profile = lead
+      ? [
+          lead.area ? `Area: *${lead.area}*` : null,
+          lead.bedrooms ? `Beds: *${lead.bedrooms}*` : null,
+          lead.budgetMax ? `Budget: *AED ${Number(lead.budgetMax).toLocaleString()}*` : null,
+          lead.timeline ? `Timeline: *${lead.timeline}*` : null,
+          lead.financing ? `Financing: *${lead.financing}*` : null,
+        ]
+          .filter(Boolean)
+          .join("  ·  ") || "_(no fields captured yet)_"
+      : "";
+
+    const dashOrigin = process.env.RAILWAY_PUBLIC_URL ?? "http://localhost:8080";
+    const threadUrl = `${dashOrigin}/chat/${encodeURIComponent(lead?.phone ?? "")}`;
+    const truncated =
+      args.inboundBody.length > 280 ? `${args.inboundBody.slice(0, 280)}…` : args.inboundBody;
+
+    await postToChannel({
+      channelId,
+      text: `Lead needs a human (${args.reason})`,
+      blocks: [
+        { type: "header", text: { type: "plain_text", text: "Lead needs a human" } },
+        {
+          type: "section",
+          fields: [
+            {
+              type: "mrkdwn",
+              text: `*Lead*\n${lead?.name ?? "Anonymous"}\n${lead?.phone ?? "(unknown)"}`,
+            },
+            { type: "mrkdwn", text: `*Reason*\n${args.reason}` },
+          ],
+        },
+        { type: "section", text: { type: "mrkdwn", text: `*Profile so far*\n${profile}` } },
+        { type: "section", text: { type: "mrkdwn", text: `*Last lead message*\n${truncated}` } },
+        { type: "divider" },
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Open full thread" },
+              url: threadUrl,
+              action_id: `open_thread:${args.conversationId}`,
+            },
+          ],
+        },
+      ],
+      log: args.log,
+    });
+  } catch (err) {
+    args.log.error("pre-check escalation slack alert failed", {
+      conversation_id: args.conversationId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
 }

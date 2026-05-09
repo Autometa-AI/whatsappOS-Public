@@ -78,7 +78,9 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
         twilio_sid: messageSid,
         elapsed_ms: elapsed,
       });
-      return c.text("ok", 200);
+      // Empty 204: tells Twilio "received, do not auto-reply." Returning a
+      // text body causes the sandbox to deliver it as a message to the lead.
+      return c.body(null, 204);
     }
 
     const { conversationId, messageId } = await persistInbound(deps.db, {
@@ -98,7 +100,11 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
     // them all. Subsequent fires will see the now-already-replied state and
     // produce idempotent follow-ups (or short-circuit via post-checks rate
     // limit).
-    const DEBOUNCE_MS = 8_000;
+    // 4s debounce: long enough to coalesce typical "Hi → Hello" double-taps,
+    // short enough to keep perceived response time under 10s for simple turns.
+    // The stale-inbound check in the worker handles bursts that arrive within
+    // the window by short-circuiting earlier jobs.
+    const DEBOUNCE_MS = 4_000;
     await deps.db.execute(
       sql`UPDATE conversations
           SET inbound_debounce_until = now() + interval '8 seconds'
@@ -128,7 +134,7 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
       conversation_id: conversationId,
       elapsed_ms: elapsed,
     });
-    return c.text("ok", 200);
+    return c.body(null, 204);
   });
 
   return route;

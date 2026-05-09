@@ -209,11 +209,11 @@ async function main() {
   const placeholderTemplates: Array<{ key: string; body: string }> = [
     {
       key: "welcome_consent_gate",
-      body: "[PLACEHOLDER welcome_consent_gate] Hi! This is Dubai Sky Realty. Quick check: would you like our AI receptionist to help, or wait for a human agent?\n\nReply 1 = AI\nReply 2 = HUMAN\n\nReply STOP at any time to opt out.",
+      body: "Hi, this is *{{brokerage_name}}* (RERA {{rera_permit}}). Our agents are with other clients right now, so I'll get you started.\n\nI'm the AI receptionist. I'll quickly capture what you're looking for, area, budget, bedrooms, timeline, and pull up matching listings from our inventory. The moment an agent is free, they take over.\n\nReply *1* to start with me now (faster).\n\nReply *2* to wait for a human agent.\n\nReply *STOP* at any time to opt out.",
     },
     {
       key: "welcome_consent_gate_short",
-      body: "[PLACEHOLDER welcome_consent_gate_short] Quick check — reply 1 for AI or 2 for HUMAN.",
+      body: "Reply *1* to start with me, or *2* to wait for a human.",
     },
     {
       key: "opt_out_ack",
@@ -221,7 +221,7 @@ async function main() {
     },
     {
       key: "human_handoff_ack",
-      body: "[PLACEHOLDER human_handoff_ack] Got it — a human agent will be in touch shortly.",
+      body: "Got it. I'll pass this to one of our agents and they'll be in touch with you shortly.",
     },
     {
       key: "viewing_proposed",

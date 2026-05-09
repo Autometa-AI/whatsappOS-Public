@@ -65,7 +65,17 @@ export function buildMessages(args: BuildMessagesArgs): Anthropic.Messages.Messa
       : m.body;
     turns.push({ role, content });
   }
-  return collapseConsecutive(turns);
+  const collapsed = collapseConsecutive(turns);
+  // Anthropic rejects messages arrays that end with `assistant`. This happens
+  // when an outbound reply was sent AFTER the inbound that triggered this job
+  // (race when N inbounds arrive faster than the worker can drain). Strip
+  // trailing assistant turns so the array always ends with the user. The
+  // stale-inbound check in the worker should normally short-circuit this
+  // case, but keep this guard as a safety net.
+  while (collapsed.length > 0 && collapsed[collapsed.length - 1]!.role === "assistant") {
+    collapsed.pop();
+  }
+  return collapsed;
 }
 
 /**

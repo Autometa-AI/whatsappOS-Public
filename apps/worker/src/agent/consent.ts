@@ -33,8 +33,19 @@ export async function handleConsentGate(args: HandleConsentGateArgs): Promise<Co
   const { ctx, inboundBody, db, log } = args;
 
   // First inbound on a brand-new conversation: no AI reply yet, no consent_choice.
-  // Send the welcome menu and stay in awaiting_consent.
+  // Classify it: if the lead skipped pleasantries and went straight into a
+  // substantive request, proceed with implicit consent + a brief disclosure.
+  // Otherwise send the welcome menu and stay in awaiting_consent.
   if (!ctx.consentChoice) {
+    const { choice } = await classifyConsent(inboundBody, { log });
+    log.info("consent gate: first-message classified", {
+      conversation_id: ctx.conversationId,
+      choice,
+    });
+    if (choice === "substantive") {
+      await applyConsent(db, ctx.conversationId, "ai_implicit", "ai");
+      return { kind: "proceed_ai", implicit: true };
+    }
     log.info("consent gate: sending welcome", { conversation_id: ctx.conversationId });
     await db
       .update(conversations)

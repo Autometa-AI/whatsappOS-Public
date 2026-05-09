@@ -42,6 +42,13 @@ export interface PostCheckArgs {
     priceAed?: number;
     sqft?: number | null;
   }>;
+  /**
+   * Extra AED price values the bot is allowed to echo, on top of tool/snapshot
+   * listings + leadSummary budgets. Run loop populates these from this turn's
+   * agent_action_log (e.g. mark_qualified.budget_max set this turn — too fresh
+   * to have made it back into ctx.leadSummary by the time post-check runs).
+   */
+  extraAllowedPrices?: number[];
   log: Logger;
   /** Override "now" for tests. */
   now?: Date;
@@ -51,19 +58,41 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
   const { ctx, body, toolListings, log } = args;
   const now = args.now ?? new Date();
 
-  const groundedListingIds = toolListings.map((l) => l.id);
+  const groundedListingIds = new Set<string>(toolListings.map((l) => l.id));
 
-  // Build a set of allowed price NUMBERS (in raw AED) for every listing the
-  // tools returned this turn. Layer 1 lets through any price string the bot
-  // writes whose numeric value matches one of these — regardless of the
-  // formatting (full "2,700,000" / shorthand "2.7M" / decimal "2.7m").
+  // Build a set of allowed price NUMBERS (in raw AED) and remember which
+  // listing each value came from. The bot can quote a price when it matches
+  // any of:
+  //   - A listing fetched via a tool call this turn (toolListings)
+  //   - A listing in the snapshot already in the system prompt context
+  //   - The lead's own stated budget (echoed back, e.g. "got it, AED 2M")
   const allowedPriceValues = new Set<number>();
   const allowedBuildings = new Set<string>();
+  const priceToListingId = new Map<number, string>();
   for (const l of toolListings) {
     if (typeof l.priceAed === "number") {
-      allowedPriceValues.add(Math.round(l.priceAed));
+      const v = Math.round(l.priceAed);
+      allowedPriceValues.add(v);
+      priceToListingId.set(v, l.id);
     }
     if (l.building) allowedBuildings.add(l.building.toLowerCase());
+  }
+  for (const l of ctx.listingsSnapshot) {
+    if (typeof l.priceAed === "number") {
+      const v = Math.round(l.priceAed);
+      allowedPriceValues.add(v);
+      if (!priceToListingId.has(v)) priceToListingId.set(v, l.id);
+    }
+    if (l.title) allowedBuildings.add(l.title.toLowerCase());
+  }
+  if (typeof ctx.leadSummary.budgetMax === "number") {
+    allowedPriceValues.add(Math.round(ctx.leadSummary.budgetMax));
+  }
+  if (typeof ctx.leadSummary.budgetMin === "number") {
+    allowedPriceValues.add(Math.round(ctx.leadSummary.budgetMin));
+  }
+  for (const v of args.extraAllowedPrices ?? []) {
+    if (Number.isFinite(v)) allowedPriceValues.add(Math.round(v));
   }
 
   const ungroundedPrices: string[] = [];
@@ -72,6 +101,11 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
     const value = parsePriceToken(captured);
     if (value === null || !allowedPriceValues.has(value)) {
       ungroundedPrices.push(m[0].trim());
+    } else {
+      // Snapshot grounding: mark the corresponding listing as grounded so the
+      // audit trail reflects what the bot actually based its answer on.
+      const lid = priceToListingId.get(value);
+      if (lid) groundedListingIds.add(lid);
     }
   }
 
@@ -84,13 +118,12 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
   }
 
   const ungroundedBuildings: string[] = [];
-  // Snapshot buildings are also OK — the agent has them in its prompt context.
-  for (const l of ctx.listingsSnapshot) {
-    if (l.title) allowedBuildings.add(l.title.toLowerCase());
-  }
 
-  const afterHoursStamped = appendAfterHoursStamp(ctx, now) !== null;
-  const finalBody = afterHoursStamped ? `${body}\n\n${appendAfterHoursStamp(ctx, now)}` : body;
+  // After-hours stamp deliberately disabled per Sai 2026-05-08. Keeping the
+  // helper around in case we re-enable per-brokerage later, but the post-check
+  // no longer appends it.
+  const afterHoursStamped = false;
+  const finalBody = body;
 
   if (ungroundedPrices.length > 0 || ungroundedSqft.length > 0 || ungroundedBuildings.length > 0) {
     log.warn("post-check layer 1 blocked", {
@@ -105,7 +138,7 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
       ungroundedSqft,
       ungroundedBuildings,
       body: finalBody,
-      groundedListingIds,
+      groundedListingIds: Array.from(groundedListingIds),
       afterHoursStamped,
     };
   }
@@ -113,7 +146,7 @@ export function runPostChecks(args: PostCheckArgs): PostCheckResult {
   return {
     ok: true,
     body: finalBody,
-    groundedListingIds,
+    groundedListingIds: Array.from(groundedListingIds),
     afterHoursStamped,
   };
 }
