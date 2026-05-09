@@ -219,33 +219,73 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
       return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}</div><div class="meta">${role} · ${fmtTime(m.sent_at)} · ${m.status}</div></div>`;
     })
     .join("");
+
+  // Plain-text transcript for the Copy button. One line per turn:
+  //   [HH:MM:SS] role · status: body
+  const transcriptHeader = `Conversation: ${phone}\nExported: ${new Date().toISOString()}\n${"-".repeat(40)}\n`;
+  const transcriptBody = history
+    .map((m) => {
+      const role = m.direction === "inbound" ? "user " : m.direction === "outbound" ? "agent" : "sys  ";
+      const body = m.body_anonymized ? "(deleted)" : m.body;
+      return `[${fmtTime(m.sent_at)}] ${role} · ${m.status}: ${body}`;
+    })
+    .join("\n");
+  const transcript = transcriptHeader + (transcriptBody || "(no messages)");
+
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chat ${escapeHtml(phone)}</title>${baseStyles()}<style>
   .thread { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem 0; }
   .turn { display: flex; flex-direction: column; max-width: 75%; }
   .turn-user { align-self: flex-end; align-items: flex-end; }
   .turn-agent { align-self: flex-start; align-items: flex-start; }
   .turn-system { align-self: center; color: var(--muted); font-size: 0.75rem; font-style: italic; }
-  .bubble { padding: 0.625rem 0.875rem; border-radius: 18px; line-height: 1.4; word-wrap: break-word; }
+  .bubble { padding: 0.625rem 0.875rem; border-radius: 18px; line-height: 1.4; word-wrap: break-word; white-space: pre-wrap; }
   .turn-user .bubble { background: var(--brand); color: white; border-bottom-right-radius: 4px; }
   .turn-agent .bubble { background: var(--card); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
   .meta { font-size: 0.6875rem; color: var(--muted); margin-top: 0.25rem; padding: 0 0.5rem; }
   .composer { position: sticky; bottom: 0; background: var(--bg); padding: 0.75rem 0; display: flex; gap: 0.5rem; }
   .composer input { flex: 1; padding: 0.75rem; font-size: 1rem; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--fg); }
   .composer button { padding: 0.75rem 1.25rem; background: var(--brand); color: white; border: none; border-radius: 999px; font-weight: 600; cursor: pointer; }
-  .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem; }
   .toolbar a { color: var(--muted); font-size: 0.875rem; text-decoration: none; }
+  .toolbar-right { display: flex; align-items: center; gap: 0.75rem; }
   form.reset { display: inline; }
   form.reset button { background: transparent; color: var(--red); border: none; cursor: pointer; font-size: 0.875rem; padding: 0; }
+  button.copy-log { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; font-size: 0.8125rem; padding: 0.25rem 0.625rem; font-weight: 500; }
+  button.copy-log:hover { color: var(--fg); border-color: var(--muted); }
+  button.copy-log.copied { color: var(--brand); border-color: var(--brand); }
+  textarea.transcript-source { position: absolute; left: -9999px; top: -9999px; opacity: 0; pointer-events: none; }
   </style></head><body><div class="container">
-<div class="toolbar"><a href="/chat">← all threads</a><form class="reset" method="POST" action="/chat/${encodeURIComponent(phone)}/reset" onsubmit="return confirm('Wipe this lead and start over?');"><button type="submit">Reset</button></form></div>
+<div class="toolbar"><a href="/chat">← all threads</a><div class="toolbar-right"><button type="button" class="copy-log" onclick="copyTranscript(this)">Copy log</button><form class="reset" method="POST" action="/chat/${encodeURIComponent(phone)}/reset" onsubmit="return confirm('Wipe this lead and start over?');"><button type="submit">Reset</button></form></div></div>
 <h1 style="font-size: 1.125rem; margin: 0;">${escapeHtml(phone)}</h1>
 <div class="thread">${turns || '<div class="turn turn-system">No messages yet — say hi below.</div>'}</div>
 <form class="composer" method="POST" action="/chat/${encodeURIComponent(phone)}/send">
   <input name="body" placeholder="Type a message…" autocomplete="off" autofocus required />
   <button type="submit">Send</button>
 </form>
+<textarea class="transcript-source" id="transcript-source" readonly>${escapeHtml(transcript)}</textarea>
 </div>
-<script>window.scrollTo(0, document.body.scrollHeight);</script>
+<script>
+window.scrollTo(0, document.body.scrollHeight);
+function copyTranscript(btn) {
+  var src = document.getElementById('transcript-source');
+  var text = src ? src.value : '';
+  var done = function () {
+    var original = btn.textContent;
+    btn.textContent = 'Copied';
+    btn.classList.add('copied');
+    setTimeout(function () { btn.textContent = original; btn.classList.remove('copied'); }, 1500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+  } else { fallback(); }
+  function fallback() {
+    src.style.cssText = 'position:fixed;left:0;top:0;opacity:0;';
+    src.select();
+    try { document.execCommand('copy'); done(); } catch (e) { alert('Copy failed — select the text manually.'); }
+    src.style.cssText = '';
+  }
+}
+</script>
 </body></html>`;
 }
 

@@ -8,6 +8,8 @@ import { createChatRoute } from "./routes/chat";
 import { createDashboardRoute } from "./routes/dashboard";
 import { createDemoTriggerRoute } from "./routes/demo-trigger";
 import { healthRoute } from "./routes/health";
+import { createOAuthGoogleRoute } from "./routes/oauth-google";
+import { createPwaRoute } from "./routes/pwa";
 import { createSlackActionRoute } from "./routes/slack-action";
 import { createSlackCommandsRoute } from "./routes/slack-commands";
 import { createTwilioInboundRoute } from "./routes/twilio-inbound";
@@ -63,6 +65,8 @@ export function buildApp(opts: { inboundQueue?: Queue } = {}) {
   app.route("/", createDashboardRoute({ db, log }));
   app.route("/", createDemoTriggerRoute({ db, log }));
   app.route("/", createChatRoute({ db, log }));
+  app.route("/", createOAuthGoogleRoute({ db, log }));
+  app.route("/", createPwaRoute());
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((err, c) => {
     log.error("unhandled error", { err: err.message, stack: err.stack });
