@@ -38,6 +38,11 @@ const EnvSchema = z.object({
   SLACK_LEADS_CHANNEL_ID: z.string().startsWith("C"),
   SLACK_ADMIN_CHANNEL_ID: z.string().startsWith("C"),
 
+  // Google Calendar OAuth (optional — feature is off if any of these are missing)
+  GOOGLE_OAUTH_CLIENT_ID: z.string().min(1).optional(),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
+  GOOGLE_OAUTH_REDIRECT_URI: z.string().url().optional(),
+
   // Observability
   SENTRY_DSN: z.string().url().optional(),
   LOGFIRE_TOKEN: z.string().min(1).optional(),

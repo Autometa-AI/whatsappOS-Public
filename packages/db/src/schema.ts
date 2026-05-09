@@ -70,6 +70,12 @@ export const brokerages = pgTable(
     perConversationHourlyCostCapUsd: numeric("per_conversation_hourly_cost_cap_usd").default(
       "1.00",
     ),
+    // Google Calendar OAuth — used for real availability slot lookup.
+    // The calendar id is set by us per brokerage. The refresh token is set
+    // by the OAuth callback when the admin authorizes; null = not connected.
+    googleCalendarId: text("google_calendar_id"),
+    googleOauthRefreshToken: text("google_oauth_refresh_token"),
+    googleOauthConnectedAt: timestamp("google_oauth_connected_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
   },
   (t) => [

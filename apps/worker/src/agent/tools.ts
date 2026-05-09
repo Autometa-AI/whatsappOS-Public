@@ -155,6 +155,20 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
     },
   },
   {
+    name: "propose_viewing_slots",
+    description:
+      "Get the next available viewing slots from the brokerage's connected Google Calendar. Returns 3 free 60-min slots within business hours that don't overlap with anything already booked. Call this AFTER the lead has chosen a single listing and BEFORE you propose times. NEVER invent times yourself; always call this tool first. If the brokerage hasn't connected a calendar yet (returns connected:false), fall back to asking the lead directly for a preferred time.",
+    input_schema: {
+      type: "object",
+      properties: {
+        days_ahead: {
+          type: "number",
+          description: "How many calendar days to scan ahead (default 7).",
+        },
+      },
+    },
+  },
+  {
     name: "request_viewing",
     description:
       "Propose a viewing time to the listing's agent. The bot NEVER auto-confirms — the human agent confirms via Slack. Pass the listing_id from a prior get_matching_listings result and the lead's preferred time as ISO 8601 with the brokerage's timezone. The tool returns either {viewing_id, agent_name} on success (so you can tell the lead 'I've asked <agent_name> to confirm'), or {error: 'outside_business_hours', next_slots: [...]} if the time is outside business hours. NEVER call this with a time outside business hours.",

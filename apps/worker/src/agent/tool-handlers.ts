@@ -15,6 +15,7 @@ import {
   isWithinBusinessHours,
   nextBusinessSlots,
 } from "../lib/business-hours";
+import { getFreeSlots } from "../lib/google-calendar";
 import { postToChannel, sendViewingConfirmationDm } from "../lib/slack";
 
 /**
@@ -297,6 +298,36 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       }
     }
     return { escalated: true, reason, summary, slack_alert: channelId ? "sent" : "skipped" };
+  },
+
+  propose_viewing_slots: async (input, ctx) => {
+    const { days_ahead } = (input ?? {}) as { days_ahead?: number };
+    try {
+      const result = await getFreeSlots({
+        db: ctx.db,
+        brokerageId: ctx.agentContext.brokerageId,
+        daysAhead: days_ahead ?? 7,
+        slotMinutes: 60,
+        maxSlots: 3,
+      });
+      if (!result.connected) {
+        return { connected: false, reason: result.reason };
+      }
+      return {
+        connected: true,
+        slots: result.slots.map((s) => ({
+          start_iso: s.startIso,
+          end_iso: s.endIso,
+          label: s.label,
+        })),
+      };
+    } catch (err) {
+      return {
+        connected: false,
+        reason: "calendar_error",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   },
 
   request_viewing: async (input, ctx) => {
