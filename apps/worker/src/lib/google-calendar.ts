@@ -212,10 +212,16 @@ export function computeFreeSlots(args: ComputeArgs): FreeSlot[] {
     let cursor = parseLocalTime({ y: localParts.y, mo: localParts.mo, d: localParts.d, h: startH, m: startM, tz: args.timezone });
     const dayEnd = parseLocalTime({ y: localParts.y, mo: localParts.mo, d: localParts.d, h: endH, m: endM, tz: args.timezone });
 
+    // Minimum lead time: don't propose slots that start within the next 4 hours
+    // — agents need time to confirm and travel. Without this, the bot might
+    // offer a viewing at 10am when it's already 8am Dubai time.
+    const MIN_LEAD_TIME_MS = 4 * 60 * 60 * 1000;
+    const earliestAcceptable = args.now.getTime() + MIN_LEAD_TIME_MS;
+
     while (cursor.getTime() + args.slotMinutes * 60 * 1000 <= dayEnd.getTime() && out.length < args.maxSlots) {
       const slotEnd = new Date(cursor.getTime() + args.slotMinutes * 60 * 1000);
-      // Skip past slots and slots overlapping busy intervals.
-      if (cursor.getTime() < args.now.getTime()) {
+      // Skip past slots, slots within minimum lead time, and slots overlapping busy intervals.
+      if (cursor.getTime() < earliestAcceptable) {
         cursor = new Date(cursor.getTime() + args.slotMinutes * 60 * 1000);
         continue;
       }

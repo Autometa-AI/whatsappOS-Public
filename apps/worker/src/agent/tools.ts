@@ -55,7 +55,8 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
       properties: {
         listing_id: {
           type: "string",
-          description: "The listing UUID from a previous tool result.",
+          description:
+            "The listing's UUID — must be the EXACT `id` field from a prior get_matching_listings or search_listings_semantic result. Looks like '00000000-0000-0000-0000-0000000001a1'. NEVER invent or guess a slug like 'marina-gate-1' — the tool will reject it.",
         },
       },
       required: ["listing_id"],
@@ -95,12 +96,15 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
   {
     name: "mark_qualified",
     description:
-      "Mark the lead as qualified. ONLY call this once you have ALL FIVE fields: budget (with budget_max >= 200000 AED), area, bedrooms, timeline (not 'just looking'), and financing. The system will reject the call if the threshold isn't met.",
+      "Mark the lead as qualified. ONLY call this once you have ALL FIVE fields: budget (with budget_max >= 200000 AED), area, bedrooms, timeline (not 'just looking'), and financing. budget_min is OPTIONAL — if the lead didn't give a minimum, OMIT the field entirely. NEVER pass the string \"null\" or \"undefined\" — just leave it out.",
     input_schema: {
       type: "object",
       properties: {
-        budget_min: { type: "number" },
-        budget_max: { type: "number" },
+        budget_min: {
+          type: "number",
+          description: "Lead's minimum budget in AED. OMIT this field entirely if not stated; do NOT pass null or 'null'.",
+        },
+        budget_max: { type: "number", description: "Lead's maximum budget in AED. Required." },
         area: { type: "string" },
         bedrooms: { type: "string" },
         timeline: { type: "string" },
@@ -175,7 +179,11 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
     input_schema: {
       type: "object",
       properties: {
-        listing_id: { type: "string", description: "Listing UUID from a prior tool result." },
+        listing_id: {
+          type: "string",
+          description:
+            "The listing's UUID — must be the EXACT `id` field from a prior get_matching_listings result. Looks like '00000000-0000-0000-0000-0000000001a1'. NEVER invent a slug.",
+        },
         preferred_at_iso: {
           type: "string",
           description:

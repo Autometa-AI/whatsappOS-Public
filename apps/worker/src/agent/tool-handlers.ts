@@ -144,14 +144,31 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
   },
 
   mark_qualified: async (input, ctx) => {
-    const { budget_min, budget_max, area, bedrooms, timeline, financing } = input as {
-      budget_min?: number;
-      budget_max: number;
-      area: string;
-      bedrooms: string;
-      timeline: string;
-      financing: string;
+    const raw = input as Record<string, unknown>;
+    // Sonnet occasionally sends "null" / "undefined" / "" instead of omitting
+    // the field. Coerce to a real number-or-null so the SQL numeric column
+    // doesn't choke. (Saw this in production 2026-05-10 with budget_min: "null".)
+    const coerceNum = (v: unknown): number | null => {
+      if (v === null || v === undefined) return null;
+      if (typeof v === "number" && Number.isFinite(v)) return v;
+      if (typeof v === "string") {
+        const s = v.trim().toLowerCase();
+        if (s === "" || s === "null" || s === "undefined" || s === "n/a") return null;
+        const n = Number(s.replace(/[, ]/g, ""));
+        return Number.isFinite(n) ? n : null;
+      }
+      return null;
     };
+    const budget_min = coerceNum(raw.budget_min);
+    const budget_max = coerceNum(raw.budget_max);
+    const area = String(raw.area ?? "").trim();
+    const bedrooms = String(raw.bedrooms ?? "").trim();
+    const timeline = String(raw.timeline ?? "").trim();
+    const financing = String(raw.financing ?? "").trim();
+
+    if (budget_max == null) {
+      return { error: "missing_required_field", reason: "budget_max is required" };
+    }
     // G22 quality gate: budget_max >= 200000 AND timeline != 'just looking'
     if (budget_max < 200_000) {
       return {
