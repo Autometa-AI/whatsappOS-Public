@@ -12,7 +12,7 @@
 
 import { type Database, sql } from "@whatsappos/db";
 import type { Logger } from "@whatsappos/shared";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import { html, raw } from "hono/html";
 import {
@@ -34,7 +34,7 @@ export function createLoginRoute(deps: LoginRouteDeps): Hono {
 
   // Root + bare /dashboard: redirect to the user's dashboard if logged in,
   // or to /login if not. Avoids the bare 404 when someone hits the host.
-  const rootHandler = async (c: Parameters<Parameters<typeof route.get>[1]>[0]) => {
+  const rootHandler = async (c: Context) => {
     const user = await getCurrentUser(c, deps.db);
     if (!user) return c.redirect("/login", 303);
     return c.redirect(homePathForRole(user), 303);

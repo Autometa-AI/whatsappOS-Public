@@ -62,6 +62,20 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
     const mediaUrls = collectMedia(params, "MediaUrl");
     const mediaTypes = collectMedia(params, "MediaContentType");
 
+    // Interactive reply fields (when lead taps a quick-reply button or
+    // selects a list item from a Twilio Content template).
+    //   ButtonText / ButtonPayload  → quick-reply taps
+    //   ListId                      → list-picker selection (the item.id we set
+    //                                 when creating the Content template)
+    //   OriginalRepliedMessageSid   → the SID of OUR message they're replying to
+    // The Body field is also populated with the visible title of the chosen
+    // option, so the agent loop sees something meaningful even without
+    // payload-aware logic.
+    const buttonPayload = params.ButtonPayload ?? null;
+    const buttonText = params.ButtonText ?? null;
+    const listId = params.ListId ?? null;
+    const repliedToMessageSid = params.OriginalRepliedMessageSid ?? null;
+
     const brokerageId = deps.brokerageId ?? env.DEMO_BROKERAGE_ID;
 
     // Idempotency: if a message with this twilio_sid already exists, skip.
@@ -118,6 +132,18 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
         messageId,
         twilioSid: messageSid,
         brokerageId,
+        // Interactive-reply context — null on plain-text inbounds. Phase 2+
+        // consumers (welcome-menu handler, listings/slot pickers) read this
+        // to route on the structured ID instead of guessing from text.
+        interactive:
+          buttonPayload || listId
+            ? {
+                buttonPayload,
+                buttonText,
+                listId,
+                repliedToMessageSid,
+              }
+            : null,
       },
       {
         jobId: messageId,
@@ -126,6 +152,15 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
         removeOnFail: 1000,
       },
     );
+
+    if (buttonPayload || listId) {
+      deps.log.info("twilio inbound interactive reply", {
+        twilio_sid: messageSid,
+        button_payload: buttonPayload,
+        list_id: listId,
+        replied_to: repliedToMessageSid,
+      });
+    }
 
     const elapsed = Math.round(performance.now() - start);
     deps.log.info("twilio inbound enqueued", {

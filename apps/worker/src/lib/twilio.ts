@@ -18,10 +18,37 @@ export function resetTwilioClient(): void {
   cachedClient = undefined;
 }
 
+/**
+ * Either send text (body) OR an interactive Twilio Content template
+ * (contentSid + contentVariables). Exactly one of these must be set.
+ *
+ * Interactive templates are pre-created via tools/setup-twilio-content.ts
+ * and live as Twilio Content resources (HX...). At send time we pass the
+ * SID + variables to fill placeholders. Runtime-built dynamic lists
+ * (1-10 listings or slots) use the freeform interactive path which is
+ * built on top of body text + a separate metadata blob — see Phase 3.
+ *
+ * For interactive sends, also pass `bodySnapshot` — the rendered text
+ * we want to STORE in messages.body so the agent loop / dashboard /
+ * AI history all see what was sent. The AI's recentMessages context
+ * uses this.
+ */
+export type SendContent =
+  | { kind: "text"; body: string }
+  | {
+      kind: "interactive";
+      contentSid: string;
+      contentVariables?: Record<string, string>;
+      bodySnapshot: string;
+    };
+
 export interface TwoPhaseSendArgs {
   conversationId: string;
   toPhone: string;
-  body: string;
+  /** @deprecated pass `content: { kind: "text", body }` instead. Kept for back-compat. */
+  body?: string;
+  /** New unified payload — preferred over `body`. */
+  content?: SendContent;
   /** From number; defaults to env.TWILIO_WHATSAPP_FROM. */
   fromPhone?: string;
   /** grounded_listing_ids audit trail (post-check layer 4). */
@@ -66,6 +93,19 @@ export async function sendWhatsAppTwoPhase(
     ? args.toPhone
     : `whatsapp:${args.toPhone}`;
 
+  // Resolve the unified content payload. Old call sites that pass `body`
+  // directly still work. New ones pass `content`.
+  const content: SendContent = args.content ?? (args.body !== undefined
+    ? { kind: "text", body: args.body }
+    : (() => {
+        throw new Error("sendWhatsAppTwoPhase: must pass `body` or `content`");
+      })());
+
+  // Body to STORE in the messages row. For text sends, that's the body
+  // itself. For interactive sends, it's the rendered snapshot (so the AI
+  // history + dashboard see what was actually shown to the lead).
+  const bodyForStorage = content.kind === "text" ? content.body : content.bodySnapshot;
+
   // Phase 1: insert pending row. The id will also serve as our app-side
   // idempotency token surfaced via Twilio's StatusCallback later.
   const [inserted] = await db
@@ -73,7 +113,7 @@ export async function sendWhatsAppTwoPhase(
     .values({
       conversationId: args.conversationId,
       direction: "outbound",
-      body: args.body,
+      body: bodyForStorage,
       status: "pending",
       groundedListingIds: args.groundedListingIds ?? [],
       agentActionJson: args.agentActionJson as never,
@@ -107,15 +147,26 @@ export async function sendWhatsAppTwoPhase(
   }
 
   try {
-    const result = await client.messages.create({
-      from: fromPhone,
-      to: toAddress,
-      body: args.body,
-    });
+    // Build the Twilio create() params. For text sends → body. For
+    // interactive sends → contentSid + contentVariables (JSON-stringified
+    // per Twilio SDK requirement).
+    const baseParams = { from: fromPhone, to: toAddress };
+    const params =
+      content.kind === "text"
+        ? { ...baseParams, body: content.body }
+        : {
+            ...baseParams,
+            contentSid: content.contentSid,
+            ...(content.contentVariables
+              ? { contentVariables: JSON.stringify(content.contentVariables) }
+              : {}),
+          };
+    const result = await client.messages.create(params);
     twilioSid = result.sid;
   } catch (err) {
     args.log?.error("twilio send failed", {
       message_id: messageId,
+      kind: content.kind,
       err: err instanceof Error ? err.message : String(err),
     });
     await db.update(messages).set({ status: "failed" }).where(sql`${messages.id} = ${messageId}`);
@@ -128,7 +179,11 @@ export async function sendWhatsAppTwoPhase(
     .set({ status: "sent", twilioSid })
     .where(sql`${messages.id} = ${messageId}`);
 
-  args.log?.info("twilio send ok", { message_id: messageId, twilio_sid: twilioSid });
+  args.log?.info("twilio send ok", {
+    message_id: messageId,
+    twilio_sid: twilioSid,
+    kind: content.kind,
+  });
   return { messageId, twilioSid };
 }
 
