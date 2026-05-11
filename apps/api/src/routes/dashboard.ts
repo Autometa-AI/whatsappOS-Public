@@ -1447,6 +1447,7 @@ function renderSidebar(
     <div class="side-nav-section">People</div>
     ${link("agents", "Agents", "◯", `/dashboard/${slugEnc}/agents`)}
     ${link("agents-new", "+ Add agent", "+", `/dashboard/${slugEnc}/agents/new`, "add")}
+    ${link("members", "Members", "⚇", `/dashboard/${slugEnc}/members`)}
 
     <div class="side-nav-section">Configuration</div>
     ${link("settings", "Settings", "⚙", `/dashboard/${slugEnc}/settings`)}

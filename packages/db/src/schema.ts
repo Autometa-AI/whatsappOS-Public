@@ -653,6 +653,9 @@ export const auditLog = pgTable(
         "per_conversation_cap_hit",
         "manual_db_edit",
         "broker_setting_change",
+        "member_invited",
+        "member_role_changed",
+        "member_removed",
       ],
     }).notNull(),
     actor: text("actor"),
@@ -671,7 +674,7 @@ export const auditLog = pgTable(
     index("audit_log_event_idx").on(t.brokerageId, t.eventType, sql`${t.createdAt} DESC`),
     check(
       "audit_log_event_type_check",
-      sql`${t.eventType} IN ('pii_deletion_requested','pii_deletion_approved','pii_deletion_executed','ai_paused','ai_resumed','daily_spend_cap_hit','per_conversation_cap_hit','manual_db_edit','broker_setting_change')`,
+      sql`${t.eventType} IN ('pii_deletion_requested','pii_deletion_approved','pii_deletion_executed','ai_paused','ai_resumed','daily_spend_cap_hit','per_conversation_cap_hit','manual_db_edit','broker_setting_change','member_invited','member_role_changed','member_removed')`,
     ),
   ],
 );
