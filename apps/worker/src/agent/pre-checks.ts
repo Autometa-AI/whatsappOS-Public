@@ -31,8 +31,24 @@ import {
 // English/Arabic/Hindi opt-out keywords. Match as whole words (case-insensitive).
 const STOP_REGEX = /\b(stop|unsubscribe|opt[\s-]?out|cancel|توقف|إلغاء|بند|बंद|रोको)\b/i;
 
-// HUMAN keywords across the same languages.
-const HUMAN_REGEX = /\b(human|agent|real\s*person|person|إنسان|بشري|वकील|असली\s*बंदा|इंसान)\b/i;
+// HUMAN keywords across English/Arabic/Hindi. The escalation match is
+// "anchor + intent" — both must be present. This prevents false positives
+// like "AI agent", "chatbot", or someone saying "I'm a real estate agent
+// myself". Intent words like "talk to / speak to / want / need / call /
+// connect with / get / give me" before the anchor are what mark a true
+// human-handoff request.
+//
+// We also explicitly EXCLUDE leads who said AI/bot/automated/assistant
+// right before the anchor (e.g. "AI agent" / "this AI" should NOT escalate).
+const HUMAN_REGEX =
+  /\b(?:talk|speak|chat|connect|contact|call|need|want|get|give\s*me|put\s*me|transfer|escalate|أريد|كلم|بدي|वकील|बात\s*करना|बंदा\s*चाहिए|बात\s*कर)\b[\s\S]{0,40}\b(?:human|real\s*person|person|live\s*agent|real\s*agent|إنسان|بشري|إنسان\s*حقيقي|असली\s*बंदा|इंसान)\b/i;
+// Soft fallback: bare "human" still escalates because it's unambiguous.
+// "agent" alone does NOT (too many false positives in real-estate context).
+const HUMAN_FALLBACK_REGEX =
+  /\b(human|real\s*person|live\s*agent|real\s*agent|real\s*human|إنسان\s*حقيقي|असली\s*इंसान)\b/i;
+// Negative pattern — never escalate if the message refers to the AI itself.
+const AI_REFERENCE_REGEX =
+  /\b(ai|a\.\s*i\.?|bot|chatbot|chat\s*bot|assistant|automated|robot|ذكاء\s*اصطناعي|روبوت|एआई|बॉट|सहायक|ऑटोमेटेड)\b/i;
 
 export interface PreChecksArgs {
   ctx: AgentContext;
@@ -92,7 +108,16 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
   // human on their FIRST message should escalate immediately, not get
   // routed through the consent menu. STOP already runs before consent
   // (step 1); HUMAN follows the same precedence rule.
-  if (HUMAN_REGEX.test(inboundBody)) {
+  //
+  // Two-tier match:
+  //   - Strong: intent verb (talk/speak/want/connect/...) + anchor (human/real person/...)
+  //   - Fallback: bare "human" / "real person" / "live agent" alone
+  // Negative gate: if the message also mentions "AI" / "bot" / "assistant"
+  // referring to OUR bot, treat it as NOT a human-handoff request.
+  const wantsHuman =
+    !AI_REFERENCE_REGEX.test(inboundBody) &&
+    (HUMAN_REGEX.test(inboundBody) || HUMAN_FALLBACK_REGEX.test(inboundBody));
+  if (wantsHuman) {
     await escalateConversation(db, ctx.conversationId, ctx.leadId, {
       brokerageId: ctx.brokerageId,
       reason: "human_keyword",
