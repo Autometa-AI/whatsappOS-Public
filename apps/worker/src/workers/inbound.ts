@@ -4,12 +4,27 @@ import { Worker } from "bullmq";
 import { runAgent } from "../agent/run";
 import { acquireConvLock } from "../lib/conv-lock";
 
+/**
+ * Optional interactive-reply context the inbound webhook captures when a
+ * lead taps a Twilio quick-reply button or selects a list-picker item.
+ * null on plain-text inbounds. Consumers (consent gate, listings/slot
+ * pickers) branch directly on these structured IDs to skip free-text
+ * classification.
+ */
+export interface InteractivePayload {
+  buttonPayload: string | null;
+  buttonText: string | null;
+  listId: string | null;
+  repliedToMessageSid: string | null;
+}
+
 export interface InboundJobData {
   conversationId: string;
   messageId: string;
   twilioSid: string;
   brokerageId: string;
   flushBatch?: boolean;
+  interactive?: InteractivePayload | null;
 }
 
 export interface InboundWorkerOptions {
@@ -86,6 +101,7 @@ export function startInboundWorker(opts: InboundWorkerOptions): Worker<InboundJo
           log: opts.log,
           conversationId: job.data.conversationId,
           messageId: job.data.messageId,
+          interactive: job.data.interactive ?? null,
         });
         opts.log.info("inbound job done", {
           conversation_id: job.data.conversationId,

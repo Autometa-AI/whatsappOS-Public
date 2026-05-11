@@ -22,12 +22,25 @@ import { TOOLS } from "./tools";
 
 const MAX_TOOL_ITERATIONS = 6;
 
+export interface InteractiveReplyContext {
+  buttonPayload: string | null;
+  buttonText: string | null;
+  listId: string | null;
+  repliedToMessageSid: string | null;
+}
+
 export interface RunAgentArgs {
   db: Database;
   log: Logger;
   conversationId: string;
   /** The freshly inserted inbound message id (so we can find its body + media). */
   messageId: string;
+  /**
+   * Set when the lead tapped a quick-reply button or selected a list item
+   * (Phase 2+ Twilio interactive Content templates). Consent gate uses this
+   * to short-circuit the Haiku classifier — a button press is unambiguous.
+   */
+  interactive?: InteractiveReplyContext | null;
 }
 
 /**
@@ -49,6 +62,7 @@ export interface RunAgentArgs {
 export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
   const env = getEnv();
   const { db, log, conversationId, messageId } = args;
+  const interactive = args.interactive ?? null;
 
   // 1. Load context
   const ctx = await loadAgentContext(db, conversationId);
@@ -134,6 +148,7 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
       const route = await handleConsentGate({
         ctx,
         inboundBody: normalized.effectiveBody,
+        interactive,
         db,
         log,
       });
@@ -537,6 +552,31 @@ interface AgentContextLite {
  * (the templates seed in stage 2 fills these with placeholders, real copy
  * comes from Sai later).
  */
+/**
+ * Mapping of certain template keys to the Twilio Content template SID we
+ * should use for an INTERACTIVE send (quick-reply buttons / list picker).
+ * If the SID env var is unset for a key, we fall back to plain-text so the
+ * flow still works in dev or with the SID temporarily missing.
+ *
+ * Phase 2 wires up just welcome_consent_gate. Phase 5 will add the
+ * qualification pickers (bedrooms/financing/timeline) once they're wired
+ * into a tool call. The viewing_confirm template is here so it auto-uses
+ * buttons when the AI happens to invoke that template (Phase 5).
+ */
+function interactiveSidForTemplate(
+  templateKey: string,
+): { sid: string; sendVariablesFromBrokerage: boolean } | null {
+  const env = getEnv();
+  switch (templateKey) {
+    case "welcome_consent_gate":
+      return env.TWILIO_CONTENT_SID_WELCOME_MENU
+        ? { sid: env.TWILIO_CONTENT_SID_WELCOME_MENU, sendVariablesFromBrokerage: true }
+        : null;
+    default:
+      return null;
+  }
+}
+
 async function sendTemplate(
   db: Database,
   log: Logger,
@@ -559,6 +599,34 @@ async function sendTemplate(
     "Sorry, something went wrong.";
   const body = await substituteTemplate(db, ctx.brokerageId, rawBody);
   const phone = await getLeadPhone(db, ctx.leadId);
+
+  // If this template has an interactive Content template configured, send
+  // the buttons + list version. Lead sees the same body text but with
+  // tappable buttons appended. The body text we pass in `bodySnapshot`
+  // gets stored in messages.body so the AI loop's recentMessages context
+  // sees what was sent (the buttons themselves are presentational).
+  const interactive = interactiveSidForTemplate(templateKey);
+  if (interactive) {
+    const variables: Record<string, string> | undefined =
+      interactive.sendVariablesFromBrokerage
+        ? await loadBrokerageVariables(db, ctx.brokerageId)
+        : undefined;
+    const result = await sendWhatsAppTwoPhase(db, {
+      conversationId: ctx.conversationId,
+      toPhone: phone,
+      content: {
+        kind: "interactive",
+        contentSid: interactive.sid,
+        contentVariables: variables,
+        bodySnapshot: body,
+      },
+      log,
+    });
+    if (override) return override;
+    return { kind: "replied", messageId: result.messageId, twilioSid: result.twilioSid };
+  }
+
+  // Plain text fallback — original code path.
   const result = await sendWhatsAppTwoPhase(db, {
     conversationId: ctx.conversationId,
     toPhone: phone,
@@ -567,6 +635,24 @@ async function sendTemplate(
   });
   if (override) return override;
   return { kind: "replied", messageId: result.messageId, twilioSid: result.twilioSid };
+}
+
+/**
+ * Loads the brokerage name + RERA permit as Twilio Content template
+ * variables. The welcome_menu Content uses {{1}} = name, {{2}} = RERA.
+ */
+async function loadBrokerageVariables(
+  db: Database,
+  brokerageId: string,
+): Promise<Record<string, string>> {
+  const rows = (await db.execute<{ name: string; rera_permit: string | null }>(
+    sql`SELECT name, rera_permit FROM brokerages WHERE id = ${brokerageId}::uuid LIMIT 1`,
+  )) as unknown as Array<{ name: string; rera_permit: string | null }>;
+  const b = rows[0];
+  return {
+    "1": b?.name ?? "Our brokerage",
+    "2": b?.rera_permit ?? "",
+  };
 }
 
 /**

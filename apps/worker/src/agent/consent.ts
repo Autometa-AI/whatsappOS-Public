@@ -22,15 +22,49 @@ export type ConsentRouteAction =
   | { kind: "send_short_gate"; templateKey: "welcome_consent_gate_short" }
   | { kind: "proceed_ai"; implicit: boolean };
 
+/**
+ * Optional interactive-reply context — set when the lead tapped a quick-
+ * reply button on the welcome menu. The Twilio Content template assigns
+ * stable IDs to each button (start_ai / wait_human / opt_out) which we
+ * map directly here, skipping the Haiku classifier entirely. A button
+ * tap is unambiguous so it's both faster (no LLM call) AND more reliable.
+ */
+export interface InteractiveReplyContext {
+  buttonPayload: string | null;
+  buttonText: string | null;
+  listId: string | null;
+  repliedToMessageSid: string | null;
+}
+
 export interface HandleConsentGateArgs {
   ctx: AgentContext;
   inboundBody: string;
+  interactive?: InteractiveReplyContext | null;
   db: Database;
   log: Logger;
 }
 
+/**
+ * Maps a welcome_menu button payload to the consent classifier's
+ * outcome. IDs come from tools/setup-twilio-content.ts.
+ */
+function consentChoiceFromButton(
+  payload: string | null,
+): "ai" | "human" | "stop" | null {
+  switch (payload) {
+    case "start_ai":
+      return "ai";
+    case "wait_human":
+      return "human";
+    case "opt_out":
+      return "stop";
+    default:
+      return null;
+  }
+}
+
 export async function handleConsentGate(args: HandleConsentGateArgs): Promise<ConsentRouteAction> {
-  const { ctx, inboundBody, db, log } = args;
+  const { ctx, inboundBody, interactive, db, log } = args;
 
   // First inbound on a brand-new conversation: no AI reply yet, no consent_choice.
   // Classify it: if the lead skipped pleasantries and went straight into a
@@ -57,12 +91,17 @@ export async function handleConsentGate(args: HandleConsentGateArgs): Promise<Co
     return { kind: "send_welcome", templateKey: "welcome_consent_gate" };
   }
 
-  // Pending consent: this inbound is the lead's response. Classify it.
+  // Pending consent: this inbound is the lead's response.
   if (ctx.consentChoice === "pending") {
-    const { choice } = await classifyConsent(inboundBody, { log });
+    // Phase 2: if the lead TAPPED a quick-reply button on the welcome menu,
+    // skip the Haiku classifier and route directly. Buttons are unambiguous.
+    const buttonChoice = consentChoiceFromButton(interactive?.buttonPayload ?? null);
+    const choice =
+      buttonChoice ?? (await classifyConsent(inboundBody, { log })).choice;
     log.info("consent gate: classified", {
       conversation_id: ctx.conversationId,
       choice,
+      via: buttonChoice ? "button" : "classifier",
     });
 
     switch (choice) {
