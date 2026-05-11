@@ -84,11 +84,22 @@ export async function normalizeInbound(
         totalEstimatedUsd: whisperUsd.toFixed(4),
       });
     } catch (err) {
-      args.log?.error("whisper failed; will escalate", {
+      // If the lead included a text caption alongside the voice note, use it
+      // instead of escalating — the caption usually carries the intent ("yes
+      // book the viewing"). Only escalate when there's nothing else to work with.
+      const haveCaption = (args.inboundBody ?? "").trim().length > 0;
+      args.log?.error("whisper failed", {
         message_id: args.inboundMessageId,
         err: err instanceof Error ? err.message : String(err),
+        falling_back_to_caption: haveCaption,
       });
-      failed = true;
+      if (haveCaption) {
+        // Use the caption as effectiveBody; do NOT set failed=true.
+        // voiceTranscript stays null so we don't persist a wrong transcript.
+        effectiveBody = args.inboundBody;
+      } else {
+        failed = true;
+      }
     }
   }
 

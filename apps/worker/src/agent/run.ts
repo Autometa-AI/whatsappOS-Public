@@ -249,9 +249,21 @@ The lead has not seen the welcome menu. Open your reply with one short line: ide
       );
     } catch (err) {
       // Anthropic 3x retry exhausted — outage fallback chain (G8).
+      // Full error detail logged so the cause can be diagnosed without
+      // needing Sentry / Anthropic dashboard access. Common causes:
+      //   - rate limit (429) — fix: H1 cap was supposed to prevent this
+      //   - max_tokens exceeded — fix: tighten max_tokens or system prompt
+      //   - timeout — fix: investigate latency
+      //   - 5xx — Anthropic genuinely down
+      //   - 400 invalid_request — usually our code (e.g. messages array shape)
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const errStack = err instanceof Error ? err.stack : undefined;
       log.error("anthropic call failed after retries", {
         conversation_id: ctx.conversationId,
-        err: err instanceof Error ? err.message : String(err),
+        message_count: convMessages.length,
+        iteration: iter,
+        err: errMsg,
+        err_stack: errStack?.slice(0, 800),
       });
       return await handleAnthropicOutage(db, log, ctx);
     }

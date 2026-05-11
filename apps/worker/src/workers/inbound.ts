@@ -2,6 +2,7 @@ import { type Database, sql } from "@whatsappos/db";
 import { type Logger, QUEUE, redisConnectionFromUrl } from "@whatsappos/shared";
 import { Worker } from "bullmq";
 import { runAgent } from "../agent/run";
+import { acquireConvLock } from "../lib/conv-lock";
 
 export interface InboundJobData {
   conversationId: string;
@@ -65,19 +66,37 @@ export function startInboundWorker(opts: InboundWorkerOptions): Worker<InboundJo
         });
         return { kind: "silent", reason: "stale_inbound" };
       }
-      const result = await runAgent({
-        db: opts.db,
-        log: opts.log,
-        conversationId: job.data.conversationId,
-        messageId: job.data.messageId,
-      });
-      opts.log.info("inbound job done", {
-        conversation_id: job.data.conversationId,
-        message_id: job.data.messageId,
-        result_kind: result.kind,
-        elapsed_ms: Math.round(performance.now() - start),
-      });
-      return result;
+      // Acquire per-conversation lock to prevent duplicate-outbound race
+      // when two jobs from the same conversation fire in parallel (saw
+      // "Cash or mortgage?" sent twice in production 2026-05-10). The lock
+      // serializes processing per conversation; concurrency across DIFFERENT
+      // conversations still works.
+      const lock = await acquireConvLock(job.data.conversationId, opts.log);
+      if (!lock) {
+        opts.log.info("inbound job skipped: concurrent processing on same conversation", {
+          conversation_id: job.data.conversationId,
+          message_id: job.data.messageId,
+          elapsed_ms: Math.round(performance.now() - start),
+        });
+        return { kind: "silent", reason: "concurrent_processing" };
+      }
+      try {
+        const result = await runAgent({
+          db: opts.db,
+          log: opts.log,
+          conversationId: job.data.conversationId,
+          messageId: job.data.messageId,
+        });
+        opts.log.info("inbound job done", {
+          conversation_id: job.data.conversationId,
+          message_id: job.data.messageId,
+          result_kind: result.kind,
+          elapsed_ms: Math.round(performance.now() - start),
+        });
+        return result;
+      } finally {
+        await lock.release();
+      }
     },
     {
       connection,
