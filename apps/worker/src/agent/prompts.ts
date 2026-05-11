@@ -63,6 +63,10 @@ export function buildMessages(args: BuildMessagesArgs): Anthropic.Messages.Messa
     const content = m.bodyAnonymized
       ? "(message deleted at user request — content unavailable)"
       : m.body;
+    // Anthropic 400s if user/assistant turns have empty content. This can
+    // happen for media-only inbounds where Whisper/vision returns nothing.
+    // Skip the turn rather than letting an empty message poison the array.
+    if (!content || !content.trim()) continue;
     turns.push({ role, content });
   }
   const collapsed = collapseConsecutive(turns);

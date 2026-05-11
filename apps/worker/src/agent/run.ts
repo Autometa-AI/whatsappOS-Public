@@ -98,6 +98,23 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
     return await sendTemplate(db, log, ctx, "human_handoff_ack");
   }
 
+  // Patch the recent-messages copy in memory: normalizeInbound updated the
+  // DB row body to the voice transcript / image description, but
+  // ctx.recentMessages was loaded BEFORE Whisper ran and still holds the
+  // pre-transcription empty body. Without this fix, buildMessages would
+  // send empty user content to Anthropic for voice/image messages,
+  // producing a 400 "user messages must have non-empty content" error
+  // that falls through to the generic fallback template.
+  if (normalized.effectiveBody) {
+    for (let i = ctx.recentMessages.length - 1; i >= 0; i--) {
+      const m = ctx.recentMessages[i];
+      if (m && m.id === messageId) {
+        m.body = normalized.effectiveBody;
+        break;
+      }
+    }
+  }
+
   // 4. Pre-checks ALWAYS run first — STOP regex, opted_out, ai_paused, and
   //    spam are compliance-critical and must execute regardless of consent
   //    state. The chain returns shortCircuit=true with reason='consent_pending'
