@@ -164,6 +164,9 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
   const pre = await runPreChecks({
     ctx,
     inboundBody: normalized.effectiveBody,
+    interactive: interactive
+      ? { buttonPayload: interactive.buttonPayload, listId: interactive.listId }
+      : null,
     db,
     log,
   });

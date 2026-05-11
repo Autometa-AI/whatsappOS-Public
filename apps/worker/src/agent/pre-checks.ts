@@ -53,8 +53,64 @@ const AI_REFERENCE_REGEX =
 export interface PreChecksArgs {
   ctx: AgentContext;
   inboundBody: string;
+  /**
+   * Optional structured payload from a Twilio quick-reply / list-picker
+   * tap. If present and the payload ID is one we created in our own
+   * Content templates, the spam classifier is bypassed — the webhook is
+   * signature-verified and the payload came from OUR UI, so it's
+   * trustworthy by construction. Prevents Haiku from misreading our own
+   * button labels (e.g. "Start with AI") as injection attempts.
+   */
+  interactive?: {
+    buttonPayload: string | null;
+    listId: string | null;
+  } | null;
   db: Database;
   log: Logger;
+}
+
+// IDs we set in tools/setup-twilio-content.ts. A button tap returning
+// one of these is unambiguously a lead choosing from a picker we sent.
+const TRUSTED_INTERACTIVE_PAYLOADS = new Set([
+  // welcome_menu
+  "start_ai",
+  "wait_human",
+  "opt_out",
+  // bedrooms_picker (v1 + v2)
+  "studio",
+  "1br",
+  "2br",
+  "3br",
+  "4br",
+  "5br_plus",
+  "flexible_bedrooms",
+  // financing_picker
+  "cash",
+  "mortgage",
+  "both",
+  // timeline_picker
+  "within_month",
+  "one_to_three",
+  "just_looking",
+  // viewing_confirm
+  "yes_viewing",
+  "more_listings",
+  "talk_human",
+]);
+
+function isTrustedInteractiveReply(args: PreChecksArgs): boolean {
+  const i = args.interactive;
+  if (!i) return false;
+  // Quick-reply button taps return a known payload ID.
+  if (i.buttonPayload && TRUSTED_INTERACTIVE_PAYLOADS.has(i.buttonPayload)) {
+    return true;
+  }
+  // List-picker taps (dates, times, listings) return an ID we generated
+  // — ISO timestamps, UUIDs, or short keys. We trust any non-empty listId
+  // since the webhook is signature-verified and the only way to get a
+  // listId is by tapping an item in a Content template we created.
+  if (i.listId && i.listId.length > 0) return true;
+  return false;
 }
 
 export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult> {
@@ -91,17 +147,29 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
   }
 
   // Step 4: spam classifier
-  const spam = await classifySpam(inboundBody, { log });
-  if (spam.spam) {
-    await db
-      .update(conversations)
-      .set({ state: "spam" })
-      .where(sql`${conversations.id} = ${ctx.conversationId}`);
-    log.info("pre-check spam", {
+  // BUT: skip if the inbound is a structured tap from one of OUR Twilio
+  // Content templates (signature-verified webhook + known payload ID).
+  // Otherwise Haiku misreads our own button labels like "Start with AI"
+  // as injection attempts and silently kills the conversation.
+  if (!isTrustedInteractiveReply(args)) {
+    const spam = await classifySpam(inboundBody, { log });
+    if (spam.spam) {
+      await db
+        .update(conversations)
+        .set({ state: "spam" })
+        .where(sql`${conversations.id} = ${ctx.conversationId}`);
+      log.info("pre-check spam", {
+        conversation_id: ctx.conversationId,
+        kind: spam.kind,
+      });
+      return { shortCircuit: true, reason: "spam" };
+    }
+  } else {
+    log.info("pre-check spam: bypassed (trusted interactive reply)", {
       conversation_id: ctx.conversationId,
-      kind: spam.kind,
+      button_payload: args.interactive?.buttonPayload,
+      list_id: args.interactive?.listId,
     });
-    return { shortCircuit: true, reason: "spam" };
   }
 
   // Step 5 (moved above consent gate): HUMAN keyword. A lead asking for a
