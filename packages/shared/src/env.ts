@@ -28,6 +28,14 @@ const EnvSchema = z.object({
   TWILIO_ACCOUNT_SID: z.string().startsWith("AC"),
   TWILIO_AUTH_TOKEN: z.string().min(1),
   TWILIO_WHATSAPP_FROM: z.string().startsWith("whatsapp:"),
+  // Twilio Content template SIDs for WhatsApp interactive messages
+  // (created via tools/setup-twilio-content.ts). Optional because the
+  // worker can fall back to text outbound if a template SID is missing.
+  TWILIO_CONTENT_SID_WELCOME_MENU: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_BEDROOMS_PICKER: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_FINANCING_PICKER: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_TIMELINE_PICKER: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_CONFIRM: z.string().startsWith("HX").optional(),
 
   // Redis
   REDIS_URL: z.string().startsWith("rediss://"),
