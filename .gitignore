@@ -29,6 +29,9 @@ auth.json
 op-session-*
 
 # Build artifacts
+tsconfig.tsbuildinfo
+*.tsbuildinfo
+
 node_modules/
 dist/
 build/
