@@ -7,6 +7,7 @@ import { logger as honoLogger } from "hono/logger";
 import { dashboardAuth } from "./lib/auth-middleware";
 import { createChatRoute } from "./routes/chat";
 import { createDashboardRoute } from "./routes/dashboard";
+import { createDashboardMeRoute } from "./routes/dashboard-me";
 import { createDashboardMembersRoute } from "./routes/dashboard-members";
 import { createDemoTriggerRoute } from "./routes/demo-trigger";
 import { healthRoute } from "./routes/health";
@@ -70,6 +71,7 @@ export function buildApp(opts: { inboundQueue?: Queue } = {}) {
   // (/twilio/*, /slack/*, /chat, /demo, /oauth/*, /health) stay open.
   app.use("/dashboard/*", dashboardAuth({ db }));
   app.route("/", createDashboardMembersRoute({ db, log }));
+  app.route("/", createDashboardMeRoute({ db, log }));
   app.route("/", createDashboardRoute({ db, log }));
   app.route("/", createDemoTriggerRoute({ db, log }));
   app.route("/", createChatRoute({ db, log }));

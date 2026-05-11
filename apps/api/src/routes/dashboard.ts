@@ -1,6 +1,7 @@
 import { type Database, sql } from "@whatsappos/db";
 import type { Logger } from "@whatsappos/shared";
 import { Hono } from "hono";
+import { type DashboardEnv, type Role, requireRole } from "../lib/auth-middleware";
 
 export interface DashboardRouteDeps {
   db: Database;
@@ -17,18 +18,38 @@ export interface DashboardRouteDeps {
  * today, viewings today, recovered leads, cost today. Plus a 14-day mini-
  * trend of leak rate from the daily_reports table.
  */
-export function createDashboardRoute(deps: DashboardRouteDeps): Hono {
-  const route = new Hono();
+export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEnv> {
+  const route = new Hono<DashboardEnv>();
+
+  // Phase 2d: admin-only gates on every mutation route. Agents and observers
+  // who hit these get a 403 page (rendered by requireRole). The overview GET
+  // stays open to all roles, but agents get redirected to /me below.
+  route.post("/dashboard/:slug/ai-pause", requireRole("admin"));
+  route.get("/dashboard/:slug/agents/new", requireRole("admin"));
+  route.post("/dashboard/:slug/agents", requireRole("admin"));
+  route.get("/dashboard/:slug/agents/:id/edit", requireRole("admin"));
+  route.post("/dashboard/:slug/agents/:id", requireRole("admin"));
+  route.get("/dashboard/:slug/listings/new", requireRole("admin"));
+  route.post("/dashboard/:slug/listings", requireRole("admin"));
+  route.get("/dashboard/:slug/listings/:id/edit", requireRole("admin"));
+  route.post("/dashboard/:slug/listings/:id", requireRole("admin"));
+  route.get("/dashboard/:slug/settings", requireRole("admin"));
+  route.post("/dashboard/:slug/settings", requireRole("admin"));
 
   route.get("/dashboard/:slug", async (c) => {
+    const user = c.get("user");
     const slug = c.req.param("slug");
+    // Agents land on their personal view; admin + observer get the overview.
+    if (user.role === "agent" && slug === user.brokerageSlug) {
+      return c.redirect(`/dashboard/${encodeURIComponent(slug)}/me`, 303);
+    }
     const q = (c.req.query("q") ?? "").trim();
     const filter = (c.req.query("filter") ?? "").trim();
     const summary = await loadSummary(deps.db, slug, q, filter);
     if (!summary) {
       return c.html(notFoundPage(slug), 404);
     }
-    return c.html(dashboardHtml(summary, isDevMode(c.req.raw)));
+    return c.html(dashboardHtml(summary, isDevMode(c.req.raw), user.role));
   });
 
   // Toggle the brokerage AI pause flag. Used as the emergency stop button.
@@ -182,7 +203,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono {
     const slug = c.req.param("slug");
     const data = await loadEscalations(deps.db, slug);
     if (!data) return c.html(notFoundPage(slug), 404);
-    return c.html(escalationsHtml(data, isDevMode(c.req.raw)));
+    return c.html(escalationsHtml(data, isDevMode(c.req.raw), c.get("user").role));
   });
 
   // Lead detail — profile, chat history, viewings.
@@ -209,7 +230,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono {
       }
     }
 
-    return c.html(leadDetailHtml(data, isDevMode(c.req.raw), analysis, analysisError));
+    return c.html(leadDetailHtml(data, isDevMode(c.req.raw), analysis, analysisError, c.get("user").role));
   });
 
   // Agents read-only list.
@@ -219,7 +240,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono {
     const ok = c.req.query("ok") ?? null;
     const data = await loadAgentsList(deps.db, slug, q);
     if (!data) return c.html(notFoundPage(slug), 404);
-    return c.html(agentsHtml(data, isDevMode(c.req.raw), ok));
+    return c.html(agentsHtml(data, isDevMode(c.req.raw), ok, c.get("user").role));
   });
 
   // Listings read-only list.
@@ -231,7 +252,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono {
     const ok = c.req.query("ok") ?? null;
     const data = await loadListingsList(deps.db, slug, q, tx, area);
     if (!data) return c.html(notFoundPage(slug), 404);
-    return c.html(listingsHtml(data, isDevMode(c.req.raw), ok));
+    return c.html(listingsHtml(data, isDevMode(c.req.raw), ok, c.get("user").role));
   });
 
   return route;
@@ -958,7 +979,7 @@ function notFoundPage(slug: string): string {
   return `<!doctype html><html><head><meta name=viewport content="width=device-width, initial-scale=1"><title>Not found</title></head><body style="font-family: system-ui; padding: 2rem; text-align: center;"><h1>Brokerage not found</h1><p>No brokerage with slug "${escapeHtml(slug)}".</p></body></html>`;
 }
 
-function dashboardHtml(s: DashboardSummary, devMode: boolean): string {
+function dashboardHtml(s: DashboardSummary, devMode: boolean, role: Role = "admin"): string {
   const leakColor =
     (s.leakRatePercent ?? 0) > 30
       ? "var(--accent)"
@@ -1047,6 +1068,7 @@ ${renderLeadFilterTabs(s.brokerageSlug, s.filter, s.searchQuery)}
     body,
     aiPaused: s.aiPaused,
     devMode,
+    role,
   });
 }
 
@@ -1420,10 +1442,13 @@ function renderSidebar(
   aiPaused: boolean,
   devMode: boolean,
   returnPath: string,
+  role: Role = "admin",
 ): string {
   const link = (key: string, label: string, ico: string, href: string, extraCls = "") =>
     `<a class="${active === key ? "active" : ""} ${extraCls}" href="${href}"><span class="ico">${ico}</span><span>${label}</span></a>`;
   const slugEnc = encodeURIComponent(slug);
+  const isAdmin = role === "admin";
+  const isAgent = role === "agent";
   return `<aside class="sidebar">
   <div class="brand">
     <div class="brand-mark">
@@ -1433,24 +1458,26 @@ function renderSidebar(
     <div class="brand-status">
       ${aiPaused ? `<span class="badge badge-paused">Paused</span>` : `<span class="badge badge-active">AI active</span>`}
       ${devMode ? `<span class="badge badge-dev">Dev</span>` : ""}
+      <span class="badge" style="background:var(--brand-tint);color:var(--brand);">${role}</span>
     </div>
   </div>
 
   <nav class="side-nav">
+    ${isAgent ? link("me", "My day", "★", `/dashboard/${slugEnc}/me`) : ""}
     ${link("overview", "Overview", "▦", `/dashboard/${slugEnc}`)}
     ${link("escalations", "Escalations", "!", `/dashboard/${slugEnc}/escalations`)}
 
     <div class="side-nav-section">Inventory</div>
     ${link("listings", "Listings", "⌂", `/dashboard/${slugEnc}/listings`)}
-    ${link("listings-new", "+ Add listing", "+", `/dashboard/${slugEnc}/listings/new`, "add")}
+    ${isAdmin ? link("listings-new", "+ Add listing", "+", `/dashboard/${slugEnc}/listings/new`, "add") : ""}
 
     <div class="side-nav-section">People</div>
     ${link("agents", "Agents", "◯", `/dashboard/${slugEnc}/agents`)}
-    ${link("agents-new", "+ Add agent", "+", `/dashboard/${slugEnc}/agents/new`, "add")}
-    ${link("members", "Members", "⚇", `/dashboard/${slugEnc}/members`)}
+    ${isAdmin ? link("agents-new", "+ Add agent", "+", `/dashboard/${slugEnc}/agents/new`, "add") : ""}
+    ${isAdmin ? link("members", "Members", "⚇", `/dashboard/${slugEnc}/members`) : ""}
 
-    <div class="side-nav-section">Configuration</div>
-    ${link("settings", "Settings", "⚙", `/dashboard/${slugEnc}/settings`)}
+    ${isAdmin ? `<div class="side-nav-section">Configuration</div>
+    ${link("settings", "Settings", "⚙", `/dashboard/${slugEnc}/settings`)}` : ""}
   </nav>
 
   <div class="sidebar-footer">
@@ -1519,10 +1546,13 @@ function opPageShell(opts: {
   returnPath?: string;
   headerActions?: string;
   toast?: string | null;
+  role?: Role;
 }): string {
   const slugEnc = encodeURIComponent(opts.slug);
   const returnPath = opts.returnPath ?? `/dashboard/${slugEnc}`;
-  const actions = opts.headerActions ?? renderAiPauseToggle(opts.slug, opts.aiPaused);
+  const role: Role = opts.role ?? "admin";
+  // AI pause toggle is admin-only; everyone else gets no header action.
+  const actions = opts.headerActions ?? (role === "admin" ? renderAiPauseToggle(opts.slug, opts.aiPaused) : "");
   const toastHtml = opts.toast ? renderToast(opts.toast) : "";
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1537,7 +1567,7 @@ function opPageShell(opts: {
 <style>${OP_BASE_STYLES}</style>
 </head><body>
 <div class="app">
-${renderSidebar(opts.brokerageName, opts.slug, opts.active, opts.aiPaused, opts.devMode, returnPath)}
+${renderSidebar(opts.brokerageName, opts.slug, opts.active, opts.aiPaused, opts.devMode, returnPath, role)}
 <main class="main">
   ${toastHtml}
   <div class="page-header">
@@ -1739,7 +1769,7 @@ async function loadEscalations(db: Database, slug: string): Promise<EscalationsD
   };
 }
 
-function escalationsHtml(d: EscalationsData, devMode: boolean): string {
+function escalationsHtml(d: EscalationsData, devMode: boolean, role: Role = "admin"): string {
   const body = d.rows.length === 0
     ? `<div class="empty-state">
         <div class="empty-state-glyph">✓</div>
@@ -1787,6 +1817,7 @@ function escalationsHtml(d: EscalationsData, devMode: boolean): string {
     aiPaused: d.aiPaused,
     devMode,
     returnPath: `/dashboard/${encodeURIComponent(d.brokerageSlug)}/escalations`,
+    role,
   });
 }
 
@@ -1961,6 +1992,7 @@ function leadDetailHtml(
   devMode: boolean,
   analysis: { text: string; generatedAt: Date; cached: boolean } | null = null,
   analysisError: string | null = null,
+  role: Role = "admin",
 ): string {
   const statusPill = d.optedOut
     ? `<span class="pill pill-opted-out">⊘ Opted out</span>`
@@ -2090,6 +2122,7 @@ function leadDetailHtml(
     aiPaused: d.aiPaused,
     devMode,
     returnPath: `/dashboard/${encodeURIComponent(d.brokerageSlug)}/leads/${encodeURIComponent(d.phone)}`,
+    role,
   });
 }
 
@@ -2198,7 +2231,7 @@ async function loadAgentsList(
   };
 }
 
-function agentsHtml(d: AgentsListData, devMode: boolean, ok: string | null): string {
+function agentsHtml(d: AgentsListData, devMode: boolean, ok: string | null, role: Role = "admin"): string {
   const slugEnc = encodeURIComponent(d.brokerageSlug);
   const searchBar = `<div class="section-head" style="margin-top: 0;">
     <div></div>
@@ -2242,14 +2275,17 @@ function agentsHtml(d: AgentsListData, devMode: boolean, ok: string | null): str
                 <td>${a.listingsCount}</td>
                 <td><code style="font-size: 0.75rem; color: var(--muted);">${a.slackUserId ? escapeHtml(a.slackUserId) : "—"}</code></td>
                 <td>${a.active ? `<span class="pill pill-active">Active</span>` : `<span class="pill pill-inactive">Inactive</span>`}</td>
-                <td style="padding-right: 1rem; text-align: right;"><a class="table-edit-link" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/agents/${encodeURIComponent(a.id)}/edit">Edit</a></td>
+                <td style="padding-right: 1rem; text-align: right;">${role === "admin" ? `<a class="table-edit-link" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/agents/${encodeURIComponent(a.id)}/edit">Edit</a>` : ""}</td>
               </tr>`,
               )
               .join("")}
           </tbody>
         </table>
       </div>`;
-  const headerActions = `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/agents/new">+ Add agent</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`;
+  // Admins see the Add + Pause buttons in the header; non-admins get no header actions.
+  const headerActions = role === "admin"
+    ? `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/agents/new">+ Add agent</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
+    : "";
   return opPageShell({
     brokerageName: d.brokerageName,
     slug: d.brokerageSlug,
@@ -2262,6 +2298,7 @@ function agentsHtml(d: AgentsListData, devMode: boolean, ok: string | null): str
     returnPath: `/dashboard/${encodeURIComponent(d.brokerageSlug)}/agents`,
     headerActions,
     toast: ok,
+    role,
   });
 }
 
@@ -2354,7 +2391,7 @@ async function loadListingsList(
   };
 }
 
-function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null): string {
+function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null, role: Role = "admin"): string {
   const slugEnc2 = encodeURIComponent(d.brokerageSlug);
   const filterHref = (tx: string, area: string) => {
     const p = new URLSearchParams();
@@ -2424,14 +2461,16 @@ function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null):
                 <td>AED ${l.priceAed.toLocaleString()}${l.rentPeriod ? `/${l.rentPeriod}` : ""}</td>
                 <td><span class="pill ${l.transaction === "sale" ? "pill-sale" : "pill-rent"}">${escapeHtml(l.transaction)}</span></td>
                 <td style="color: var(--muted); font-size: 0.875rem;">${l.agentName ? escapeHtml(l.agentName) : "—"}</td>
-                <td style="padding-right: 1rem; text-align: right;"><a class="table-edit-link" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/${encodeURIComponent(l.id)}/edit">Edit</a></td>
+                <td style="padding-right: 1rem; text-align: right;">${role === "admin" ? `<a class="table-edit-link" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/${encodeURIComponent(l.id)}/edit">Edit</a>` : ""}</td>
               </tr>`,
               )
               .join("")}
           </tbody>
         </table>
       </div>`;
-  const headerActions = `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/new">+ Add listing</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`;
+  const headerActions = role === "admin"
+    ? `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/new">+ Add listing</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
+    : "";
   return opPageShell({
     brokerageName: d.brokerageName,
     slug: d.brokerageSlug,
@@ -2444,6 +2483,7 @@ function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null):
     returnPath: `/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings`,
     headerActions,
     toast: ok,
+    role,
   });
 }
 
