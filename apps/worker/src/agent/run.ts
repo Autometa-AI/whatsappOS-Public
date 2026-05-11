@@ -129,6 +129,31 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentResult> {
     }
   }
 
+  // Phase 4: when the inbound is an interactive reply (list-picker tap),
+  // append a "(selection_id: <listId>)" marker to the body the AI sees.
+  // This lets Sonnet read the structured ID (e.g. an ISO date or time)
+  // for follow-up tool calls — ask_viewing_time({date_iso}) needs the
+  // exact ISO the lead tapped, not just the human-readable "Sat 13 May".
+  // We patch the in-memory effectiveBody + the last ctx.recentMessages
+  // entry; the DB body stays as the raw title (audit + dashboard show
+  // what the lead saw).
+  const selectionId = interactive?.listId ?? interactive?.buttonPayload ?? null;
+  if (selectionId) {
+    const marker = `\n(selection_id: ${selectionId})`;
+    normalized.effectiveBody = `${normalized.effectiveBody}${marker}`;
+    for (let i = ctx.recentMessages.length - 1; i >= 0; i--) {
+      const m = ctx.recentMessages[i];
+      if (m && m.id === messageId) {
+        m.body = `${m.body ?? ""}${marker}`;
+        break;
+      }
+    }
+    log.info("interactive selection injected", {
+      conversation_id: conversationId,
+      selection_id: selectionId,
+    });
+  }
+
   // 4. Pre-checks ALWAYS run first — STOP regex, opted_out, ai_paused, and
   //    spam are compliance-critical and must execute regardless of consent
   //    state. The chain returns shortCircuit=true with reason='consent_pending'

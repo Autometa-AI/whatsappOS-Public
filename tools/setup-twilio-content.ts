@@ -127,7 +127,112 @@ const templates: ContentTemplate[] = [
       },
     },
   },
+  // Bedrooms v2 — adds "Flexible / Multiple" so leads who want a range
+  // (e.g. "1 or 2 BR") can tap one tile that triggers a text follow-up.
+  // The system prompt instructs the AI to ask which counts work and
+  // parse the text reply. True multi-select would require WhatsApp Flows
+  // (planned but out of pilot 1 scope).
+  {
+    friendly_name: "bedrooms_picker_v2",
+    language: "en",
+    types: {
+      "twilio/list-picker": {
+        body: "How many bedrooms are you looking for?",
+        button: "Choose bedrooms",
+        items: [
+          { id: "studio", item: "Studio", description: "0 bedrooms" },
+          { id: "1br", item: "1 bedroom" },
+          { id: "2br", item: "2 bedrooms" },
+          { id: "3br", item: "3 bedrooms" },
+          { id: "4br", item: "4 bedrooms" },
+          { id: "5br_plus", item: "5+ bedrooms" },
+          { id: "flexible_bedrooms", item: "Flexible / Multiple", description: "I'd consider a range" },
+        ],
+      },
+    },
+  },
+  ...makeViewingDateTemplates(),
+  ...makeViewingTimeTemplates(),
 ];
+
+/**
+ * Viewing DATE picker — 7 fixed templates, one per item count (1..7).
+ * The agent picks the template matching the number of dates Google
+ * Calendar returns. Each item carries the ISO date as id, the
+ * human label as title, slot count as description.
+ *
+ * Why fixed count templates: Twilio Content list-picker items are
+ * structurally fixed at template-create time. The variable placeholders
+ * fill text content but can't change the item count. So 7 templates
+ * is the simplest reliable way to support 1-7 dynamic dates.
+ */
+function makeViewingDateTemplates(): ContentTemplate[] {
+  const out: ContentTemplate[] = [];
+  for (let count = 1; count <= 7; count++) {
+    const items: Array<Record<string, string>> = [];
+    const variables: Record<string, string> = {};
+    for (let i = 1; i <= count; i++) {
+      items.push({
+        id: `{{${i}id}}`,
+        item: `{{${i}title}}`,
+        description: `{{${i}desc}}`,
+      });
+      // Defaults — overridden at send time via contentVariables.
+      variables[`${i}id`] = `date_${i}`;
+      variables[`${i}title`] = `Date ${i}`;
+      variables[`${i}desc`] = "";
+    }
+    out.push({
+      friendly_name: `viewing_date_picker_${count}`,
+      language: "en",
+      variables,
+      types: {
+        "twilio/list-picker": {
+          body: "Which date works for the viewing?",
+          button: "Choose a date",
+          items,
+        },
+      },
+    });
+  }
+  return out;
+}
+
+/**
+ * Viewing TIME picker — 7 fixed templates, one per item count (1..7).
+ * Same shape as date templates. Body mentions which date these times
+ * are on (variable {{date_label}}).
+ */
+function makeViewingTimeTemplates(): ContentTemplate[] {
+  const out: ContentTemplate[] = [];
+  for (let count = 1; count <= 7; count++) {
+    const items: Array<Record<string, string>> = [];
+    const variables: Record<string, string> = { date_label: "the day" };
+    for (let i = 1; i <= count; i++) {
+      items.push({
+        id: `{{${i}id}}`,
+        item: `{{${i}title}}`,
+        description: `{{${i}desc}}`,
+      });
+      variables[`${i}id`] = `time_${i}`;
+      variables[`${i}title`] = `Time ${i}`;
+      variables[`${i}desc`] = "";
+    }
+    out.push({
+      friendly_name: `viewing_time_picker_${count}`,
+      language: "en",
+      variables,
+      types: {
+        "twilio/list-picker": {
+          body: "Which time works on {{date_label}}?",
+          button: "Choose a time",
+          items,
+        },
+      },
+    });
+  }
+  return out;
+}
 
 interface ListedContent {
   sid: string;

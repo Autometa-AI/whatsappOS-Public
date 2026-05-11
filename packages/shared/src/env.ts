@@ -33,9 +33,27 @@ const EnvSchema = z.object({
   // worker can fall back to text outbound if a template SID is missing.
   TWILIO_CONTENT_SID_WELCOME_MENU: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_BEDROOMS_PICKER: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_BEDROOMS_PICKER_V2: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_FINANCING_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_TIMELINE_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_VIEWING_CONFIRM: z.string().startsWith("HX").optional(),
+  // Date + time pickers for the two-step viewing flow. 7 SIDs each,
+  // one per item count (1..7). Agent picks the right one based on how
+  // many free slots Google Calendar returns.
+  TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_1: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_2: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_3: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_4: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_5: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_6: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_7: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_1: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_2: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_3: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_4: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_5: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_6: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_7: z.string().startsWith("HX").optional(),
 
   // Redis
   REDIS_URL: z.string().startsWith("rediss://"),

@@ -659,8 +659,11 @@ async function sendPickerTemplate(
 const PICKER_HANDLERS: Record<string, ToolHandler> = {
   ask_bedrooms: async (_input, ctx) => {
     const env = getEnv();
+    // Prefer v2 (includes "Flexible / Multiple") and fall back to v1
+    // if v2 SID is not yet set in this environment.
     return sendPickerTemplate(ctx, {
-      contentSid: env.TWILIO_CONTENT_SID_BEDROOMS_PICKER,
+      contentSid: env.TWILIO_CONTENT_SID_BEDROOMS_PICKER_V2
+        ?? env.TWILIO_CONTENT_SID_BEDROOMS_PICKER,
       bodySnapshot: "How many bedrooms are you looking for?",
     });
   },
@@ -688,7 +691,185 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
       bodySnapshot: `Want me to set up a viewing for ${display}?`,
     });
   },
+
+  // ────────────────────────────────────────────────────────────────────
+  // Two-step viewing slot picker (Phase 4):
+  //
+  //   1. ask_viewing_date()             → date list (next 7 days with availability)
+  //   2. lead taps a date               → buttonPayload = ISO date (e.g. 2026-05-13)
+  //   3. ask_viewing_time({ date_iso }) → time list for that date
+  //   4. lead taps a time               → buttonPayload = ISO datetime
+  //   5. AI calls request_viewing(listing_id, preferred_at_iso)
+  //
+  // Each tool calls Google Calendar via getFreeSlots, groups/filters
+  // accordingly, picks the matching N-item template, and sends it. The
+  // lead's tap reply arrives as a normal inbound with the title in body
+  // and the structured ID in interactive.listId — the agent loop in
+  // run.ts injects "(selection_id: <listId>)" into the body so the AI
+  // can read it directly for the follow-up tool call.
+  // ────────────────────────────────────────────────────────────────────
+
+  ask_viewing_date: async (_input, ctx) => {
+    const env = getEnv();
+    // Pull 50 slots over the next 14 days so we have enough granularity
+    // to group by date and find 7 unique days with availability.
+    const result = await getFreeSlots({
+      db: ctx.db,
+      brokerageId: ctx.agentContext.brokerageId,
+      daysAhead: 14,
+      slotMinutes: 60,
+      maxSlots: 50,
+    });
+    if (!result.connected) {
+      return { connected: false, reason: result.reason };
+    }
+    if (result.slots.length === 0) {
+      return { connected: true, slots_available: 0 };
+    }
+
+    const timezone = ctx.agentContext.brokerageInfo?.timezone ?? "Asia/Dubai";
+    const datesMap = new Map<string, { label: string; count: number }>();
+    for (const slot of result.slots) {
+      const local = new Date(slot.startIso);
+      const dateKey = local.toLocaleDateString("en-CA", { timeZone: timezone });
+      const label = local.toLocaleDateString("en-GB", {
+        timeZone: timezone,
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      });
+      const existing = datesMap.get(dateKey);
+      if (existing) existing.count += 1;
+      else datesMap.set(dateKey, { label, count: 1 });
+    }
+    const dates = Array.from(datesMap.entries()).slice(0, 7);
+
+    const sid = pickDateOrTimeSid(env, "date", dates.length);
+    if (!sid) return { error: "interactive_disabled" };
+
+    const variables: Record<string, string> = {};
+    for (let i = 0; i < dates.length; i++) {
+      const [iso, info] = dates[i]!;
+      variables[`${i + 1}id`] = iso;
+      variables[`${i + 1}title`] = info.label.slice(0, 24);
+      variables[`${i + 1}desc`] = `${info.count} slot${info.count === 1 ? "" : "s"}`.slice(0, 72);
+    }
+    const snapshot =
+      `Which date works for the viewing? Available: ` +
+      dates.map(([, info]) => info.label).join(", ");
+
+    return sendPickerTemplate(ctx, {
+      contentSid: sid,
+      contentVariables: variables,
+      bodySnapshot: snapshot,
+    });
+  },
+
+  ask_viewing_time: async (input, ctx) => {
+    const env = getEnv();
+    const { date_iso } = input as { date_iso?: string };
+    if (!date_iso || !/^\d{4}-\d{2}-\d{2}$/.test(date_iso)) {
+      return { error: "invalid_date_iso", got: date_iso };
+    }
+
+    // Pull slots within a 2-day window to be safe (timezone edge cases).
+    const result = await getFreeSlots({
+      db: ctx.db,
+      brokerageId: ctx.agentContext.brokerageId,
+      fromDate: new Date(`${date_iso}T00:00:00Z`),
+      daysAhead: 2,
+      slotMinutes: 60,
+      maxSlots: 50,
+    });
+    if (!result.connected) {
+      return { connected: false, reason: result.reason };
+    }
+
+    const timezone = ctx.agentContext.brokerageInfo?.timezone ?? "Asia/Dubai";
+    const times = result.slots
+      .filter((s) => {
+        const local = new Date(s.startIso);
+        const dateKey = local.toLocaleDateString("en-CA", { timeZone: timezone });
+        return dateKey === date_iso;
+      })
+      .slice(0, 7);
+    if (times.length === 0) {
+      return { connected: true, slots_available: 0, date: date_iso };
+    }
+
+    const dateLabel = new Date(`${date_iso}T12:00:00Z`).toLocaleDateString("en-GB", {
+      timeZone: timezone,
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    });
+
+    const sid = pickDateOrTimeSid(env, "time", times.length);
+    if (!sid) return { error: "interactive_disabled" };
+
+    const variables: Record<string, string> = { date_label: dateLabel.slice(0, 50) };
+    for (let i = 0; i < times.length; i++) {
+      const slot = times[i]!;
+      const timeLabel = new Date(slot.startIso).toLocaleTimeString("en-GB", {
+        timeZone: timezone,
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      });
+      variables[`${i + 1}id`] = slot.startIso;
+      variables[`${i + 1}title`] = timeLabel.slice(0, 24);
+      variables[`${i + 1}desc`] = "60 min";
+    }
+    const snapshot =
+      `Which time works on ${dateLabel}? Available: ` +
+      times
+        .map((s) =>
+          new Date(s.startIso).toLocaleTimeString("en-GB", {
+            timeZone: timezone,
+            hour: "numeric",
+            minute: "2-digit",
+            hour12: true,
+          }),
+        )
+        .join(", ");
+
+    return sendPickerTemplate(ctx, {
+      contentSid: sid,
+      contentVariables: variables,
+      bodySnapshot: snapshot,
+    });
+  },
 };
+
+/**
+ * Returns the right Twilio Content SID for an N-item date or time
+ * picker, where N is between 1 and 7. Returns undefined if N is out of
+ * range or the env var is unset.
+ */
+function pickDateOrTimeSid(
+  env: ReturnType<typeof getEnv>,
+  kind: "date" | "time",
+  count: number,
+): string | undefined {
+  if (count < 1 || count > 7) return undefined;
+  const map: Record<string, string | undefined> = {
+    date_1: env.TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_1,
+    date_2: env.TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_2,
+    date_3: env.TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_3,
+    date_4: env.TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_4,
+    date_5: env.TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_5,
+    date_6: env.TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_6,
+    date_7: env.TWILIO_CONTENT_SID_VIEWING_DATE_PICKER_7,
+    time_1: env.TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_1,
+    time_2: env.TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_2,
+    time_3: env.TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_3,
+    time_4: env.TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_4,
+    time_5: env.TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_5,
+    time_6: env.TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_6,
+    time_7: env.TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_7,
+  };
+  return map[`${kind}_${count}`];
+}
 
 // Merge picker handlers into the main TOOL_HANDLERS map.
 Object.assign(TOOL_HANDLERS, PICKER_HANDLERS);

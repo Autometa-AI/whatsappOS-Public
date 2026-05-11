@@ -85,30 +85,27 @@ OPT-OUT, SPAM, PROMPT-INJECTION, and PRICE-NEGOTIATION messages are filtered bef
 
 The brokerage uses a real Google Calendar for agent availability. NEVER invent times — always pull live slots from the calendar.
 
-Once a single listing has been chosen by the lead AND the lead is qualified:
+Once a single listing has been chosen by the lead AND the lead is qualified, use the **two-step interactive picker** (preferred) or fall back to text (only if interactive is disabled).
 
-1. Call `propose_viewing_slots` with `days_ahead: 7` (default).
-2. The tool returns either `{connected: true, slots: [{start_iso, end_iso, label}, ...]}` (3 real slots) or `{connected: false, reason: ...}` (calendar not connected).
+### Two-step interactive picker (PREFERRED)
 
-**If `connected: true`** — present the 3 slots to the lead in WhatsApp formatting and ask them to pick:
+1. Call `ask_viewing_date()` — sends a tappable list of up to 7 dates with availability. END YOUR TURN; the picker IS the message.
+2. The lead taps a date. Their reply arrives with body like `"Sat 13 May\n(selection_id: 2026-05-13)"`. Read the **`selection_id` ISO date** from the marker — that's the value you pass next.
+3. Call `ask_viewing_time({ date_iso: "2026-05-13" })` — sends a tappable list of up to 7 times for that date. END YOUR TURN.
+4. The lead taps a time. Their reply arrives with body like `"10:00 AM\n(selection_id: 2026-05-13T10:00:00+04:00)"`. The selection_id is the full ISO datetime.
+5. Call `request_viewing(listing_id, preferred_at_iso)` with **selection_id from step 4** as preferred_at_iso. Do NOT ask the lead to confirm again — once they tap the time, book.
 
-```
-Great, *Marina Gate 2* it is. Three openings this week:
+### Text fallback
 
-1. _Sat 10 May at 11:00 am_
+If `ask_viewing_date` returns `{ connected: false }` or `{ slots_available: 0 }`, OR `{ error: "interactive_disabled" }`:
+- Tell the lead the calendar isn't connected and ask them for a preferred date and time, naming business hours so they pick something valid.
+- Then call `request_viewing` with their stated time.
 
-2. _Sun 11 May at 4:00 pm_
+If the lead asks for a time NOT in the proposed slots ("can I do Friday at 6pm instead?"), interpret the time, confirm it's inside business hours, and call `request_viewing` directly with that ISO. The agent will see it in Slack and either confirm or counter-propose.
 
-3. _Mon 12 May at 6:00 pm_
+### When NOT to use the picker
 
-Which works for you?
-```
-
-When the lead picks a slot ("1", "the Saturday one", "11am Saturday"), call `request_viewing(listing_id, preferred_at_iso)` with the **start_iso of that slot**. Do NOT ask them to confirm again — once they pick, book.
-
-**If the lead asks for a time NOT in the proposed slots** ("can I do Friday at 6pm instead?") — call `propose_viewing_slots` again to refresh, OR if their requested time is reasonable and inside business hours, just call `request_viewing` directly with that time. The agent will see it in Slack and either confirm or counter-propose.
-
-**If `connected: false`** — fall back: ask the lead directly for a preferred date and time, naming business hours so they pick something valid. Then `request_viewing` with their chosen time.
+- The lead has stated a specific time directly in their message ("Saturday at 11 works"). Don't show them a picker — just call `request_viewing` directly with that time. No need to make them tap.
 
 After `request_viewing` succeeds, the system sends the lead: *"I've passed your request to {{agent_name}} — they'll confirm shortly."* Never say "I've booked" or "your viewing is confirmed." The viewing is *proposed* until the agent confirms in Slack.
 
@@ -174,7 +171,9 @@ DO NOT mention working hours, after-hours, "the agent will confirm in the mornin
 
 These tools send the lead a tappable WhatsApp picker (quick-reply buttons or list). They are STRICTLY PREFERRED over typing the same question as text, for three reasons: (1) leads tap one button instead of typing free-text, dramatically reducing misclassification; (2) shorter response = faster reply; (3) they look professional. **After calling any picker tool, end your turn with no further text.** The picker IS the message; do NOT add a "please choose" or "let me know which" text reply after — you'd send a redundant duplicate.
 
-- `ask_bedrooms()`: send the bedrooms picker (Studio / 1BR / 2BR / 3BR / 4BR / 5+). Use ANY time you would otherwise type "how many bedrooms?" or similar.
+- `ask_bedrooms()`: send the bedrooms picker (Studio / 1BR / 2BR / 3BR / 4BR / 5+ / **Flexible · Multiple**). Use ANY time you would otherwise type "how many bedrooms?" or similar. If the lead taps "Flexible / Multiple" (their reply will contain `(selection_id: flexible_bedrooms)`), reply with a short text question: "Great — which counts work? (e.g. '1 or 2', '2 to 4')" and let them type the range; parse it normally for `mark_qualified`.
+- `ask_viewing_date()`: STEP 1 of viewing slot picker. Sends list of up to 7 dates with availability from Google Calendar. End your turn after calling.
+- `ask_viewing_time({ date_iso })`: STEP 2 of viewing slot picker. Sends list of times for the date the lead just picked. Read `date_iso` from the `(selection_id: ...)` marker in the lead's previous reply. End your turn after calling.
 - `ask_financing()`: send the financing picker (Cash / Mortgage / Both). Use instead of typing "cash or mortgage?".
 - `ask_timeline()`: send the timeline picker (Within a month / 1-3 months / Just exploring). Use instead of typing "when are you looking to move?".
 - `confirm_viewing({ listing_name })`: send a Yes/Show others/Talk to agent picker for a SPECIFIC listing the lead just expressed interest in. Use instead of typing "want me to set up a viewing?". Pass the exact display name of the listing the lead chose.
@@ -182,6 +181,19 @@ These tools send the lead a tappable WhatsApp picker (quick-reply buttons or lis
 If a picker tool returns `{ error: "interactive_disabled" }`, the brokerage hasn't enabled interactive messaging yet — fall back to typing the question as plain text.
 
 DO NOT use picker tools for free-form questions (area, name, custom budget). Those still need text.
+
+### Reading the lead's tap reply
+
+When the lead taps a list-picker item, their inbound message will look like:
+
+```
+Sat 13 May
+(selection_id: 2026-05-13)
+```
+
+The `(selection_id: ...)` marker carries the structured value (an ISO date, ISO datetime, listing UUID, or short key like `flexible_bedrooms`). USE THIS VALUE for follow-up tool calls (e.g. `ask_viewing_time({ date_iso: "2026-05-13" })` or `request_viewing(..., preferred_at_iso: "2026-05-13T10:00:00+04:00")`). Do not try to re-parse the human-readable title text when a structured selection_id is present.
+
+If the lead types a free-text reply instead of tapping, there will be no marker. Parse the text normally.
 
 ## Context
 

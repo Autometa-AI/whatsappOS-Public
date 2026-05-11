@@ -251,4 +251,26 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
       required: ["listing_name"],
     },
   },
+  {
+    name: "ask_viewing_date",
+    description:
+      "STEP 1 of the two-step viewing slot picker. Sends the lead a tappable list of up to 7 dates that have free slots in our agent's Google Calendar. Use this AFTER the lead has chosen a specific listing, INSTEAD OF typing out time proposals as text or calling propose_viewing_slots. End your turn after calling. When the lead taps a date, their reply will arrive with body text like 'Sat 13 May' AND a marker '(selection_id: 2026-05-13)' that you use as the date_iso for ask_viewing_time. If the calendar is not connected (returns connected:false), fall back to asking the lead for a preferred time as text.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "ask_viewing_time",
+    description:
+      "STEP 2 of the two-step viewing slot picker. After the lead has tapped a date in ask_viewing_date, call this with that date to show a tappable list of available times on that day. The lead's tap will arrive with body text like '10:00 AM' AND a marker '(selection_id: 2026-05-13T10:00:00+04:00)' which you then pass as preferred_at_iso to request_viewing. End your turn after calling.",
+    input_schema: {
+      type: "object",
+      properties: {
+        date_iso: {
+          type: "string",
+          description:
+            "ISO date YYYY-MM-DD (e.g. '2026-05-13') — the date the lead picked from ask_viewing_date. Extract it from the '(selection_id: ...)' marker in their reply.",
+        },
+      },
+      required: ["date_iso"],
+    },
+  },
 ];
