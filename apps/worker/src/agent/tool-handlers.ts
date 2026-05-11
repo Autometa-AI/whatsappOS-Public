@@ -9,7 +9,7 @@ import {
   viewingConfirmations,
   viewings,
 } from "@whatsappos/db";
-import type { AgentContext } from "@whatsappos/shared";
+import { type AgentContext, getEnv } from "@whatsappos/shared";
 import {
   type BusinessHoursConfig,
   isWithinBusinessHours,
@@ -17,6 +17,7 @@ import {
 } from "../lib/business-hours";
 import { getFreeSlots } from "../lib/google-calendar";
 import { postToChannel, sendViewingConfirmationDm } from "../lib/slack";
+import { sendWhatsAppTwoPhase } from "../lib/twilio";
 
 /**
  * Tool dispatcher. Each handler receives the tool input + agent context and
@@ -607,6 +608,90 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     return { scheduled: true, due_at: dueAt.toISOString() };
   },
 };
+
+// ──────────────────────────────────────────────────────────────────────
+// Phase 5 picker tools (registered below). Each handler:
+//   1. Sends the appropriate Twilio Content template (interactive UI) to
+//      the lead via sendWhatsAppTwoPhase. The lead sees buttons or a
+//      list picker with tappable items.
+//   2. Returns { _finalized: true, _messageId } so the agent loop in
+//      run.ts ends the turn — the picker IS the message; the AI does
+//      not generate any additional text reply.
+//   3. If the corresponding TWILIO_CONTENT_SID_* env var is unset, the
+//      handler returns { error: "interactive_disabled" } and the AI is
+//      expected to fall back to typing the question as free text.
+// ──────────────────────────────────────────────────────────────────────
+
+async function sendPickerTemplate(
+  ctx: ToolHandlerContext,
+  args: {
+    contentSid: string | undefined;
+    contentVariables?: Record<string, string>;
+    bodySnapshot: string;
+  },
+): Promise<{ _finalized: true; _messageId: string } | { error: string }> {
+  if (!args.contentSid) {
+    return { error: "interactive_disabled" };
+  }
+  // Pull the lead's phone (we don't have it on AgentContext directly).
+  const leadRow = await ctx.db
+    .select({ phone: leads.phone })
+    .from(leads)
+    .where(sql`${leads.id} = ${ctx.agentContext.leadId}`)
+    .limit(1);
+  const phone = leadRow[0]?.phone;
+  if (!phone) {
+    return { error: "lead_phone_missing" };
+  }
+  const result = await sendWhatsAppTwoPhase(ctx.db, {
+    conversationId: ctx.agentContext.conversationId,
+    toPhone: phone,
+    content: {
+      kind: "interactive",
+      contentSid: args.contentSid,
+      contentVariables: args.contentVariables,
+      bodySnapshot: args.bodySnapshot,
+    },
+  });
+  return { _finalized: true, _messageId: result.messageId };
+}
+
+const PICKER_HANDLERS: Record<string, ToolHandler> = {
+  ask_bedrooms: async (_input, ctx) => {
+    const env = getEnv();
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_BEDROOMS_PICKER,
+      bodySnapshot: "How many bedrooms are you looking for?",
+    });
+  },
+  ask_financing: async (_input, ctx) => {
+    const env = getEnv();
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_FINANCING_PICKER,
+      bodySnapshot: "How are you financing?",
+    });
+  },
+  ask_timeline: async (_input, ctx) => {
+    const env = getEnv();
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_TIMELINE_PICKER,
+      bodySnapshot: "When are you looking to move?",
+    });
+  },
+  confirm_viewing: async (input, ctx) => {
+    const env = getEnv();
+    const { listing_name } = input as { listing_name?: string };
+    const display = (listing_name ?? "this property").slice(0, 60);
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_VIEWING_CONFIRM,
+      contentVariables: { "1": display },
+      bodySnapshot: `Want me to set up a viewing for ${display}?`,
+    });
+  },
+};
+
+// Merge picker handlers into the main TOOL_HANDLERS map.
+Object.assign(TOOL_HANDLERS, PICKER_HANDLERS);
 
 export async function dispatchTool(
   toolName: string,

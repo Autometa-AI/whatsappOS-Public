@@ -370,6 +370,24 @@ The lead has not seen the welcome menu. Open your reply with one short line: ide
       if (toolUses.some((tu) => tu.name === "escalate_to_human")) {
         return await sendTemplate(db, log, ctx, "human_handoff_ack");
       }
+
+      // Phase 5 picker tools: handlers send the interactive Content
+      // template to the lead directly and return { _finalized: true,
+      // _messageId }. When that happens, end the turn — the picker IS
+      // the final reply; no AI text follow-up. This avoids the awkward
+      // "buttons + then a redundant text message" double-send.
+      const finalizing = dispatched.find(
+        (d) => (d.out as { _finalized?: boolean })?._finalized === true,
+      );
+      if (finalizing) {
+        const msgId = (finalizing.out as { _messageId?: string })._messageId ?? "";
+        log.info("agent loop finalized by picker tool", {
+          conversation_id: ctx.conversationId,
+          tool: finalizing.tu.name,
+          message_id: msgId,
+        });
+        return { kind: "replied", messageId: msgId, twilioSid: "interactive" };
+      }
       continue;
     }
 

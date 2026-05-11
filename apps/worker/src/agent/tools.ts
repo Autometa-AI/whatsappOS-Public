@@ -209,4 +209,46 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
       required: ["viewing_id", "reason"],
     },
   },
+  // ──────────────────────────────────────────────────────────────────────
+  // Phase 5 picker tools: each one SENDS an interactive Twilio Content
+  // template directly to the lead (quick-reply buttons or list picker).
+  // After calling one of these, the lead's reply will arrive as a normal
+  // inbound with the button title as the body text — your existing
+  // qualification logic still works. Do NOT add a text reply after
+  // calling these; the picker IS the message.
+  // ──────────────────────────────────────────────────────────────────────
+  {
+    name: "ask_bedrooms",
+    description:
+      "Show the lead a bedrooms picker (list message with Studio / 1BR / 2BR / 3BR / 4BR / 5+ items they can tap). USE THIS instead of typing a free-form 'how many bedrooms?' question. After this tool succeeds, end your turn — the lead's tap will arrive as a normal inbound on their next message and you continue from there. Do not generate any text reply after calling this tool.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "ask_financing",
+    description:
+      "Show the lead a financing picker (3 quick-reply buttons: Cash / Mortgage / Both). USE THIS instead of typing 'cash or mortgage?' as text. End your turn after calling.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "ask_timeline",
+    description:
+      "Show the lead a timeline picker (3 quick-reply buttons: Within a month / 1-3 months / Just exploring). USE THIS instead of typing 'when are you looking to move?' as text. End your turn after calling.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "confirm_viewing",
+    description:
+      "Show the lead a confirm viewing picker (3 quick-reply buttons: Yes book it / Show me others / Talk to an agent) for a SPECIFIC listing they've expressed interest in. USE THIS instead of typing 'want to set up a viewing?' as text. Pass the listing's display name. End your turn after calling.",
+    input_schema: {
+      type: "object",
+      properties: {
+        listing_name: {
+          type: "string",
+          description:
+            "The exact display name of the listing the lead is choosing about, e.g. 'Marina Gate 1'. This shows in the picker body text.",
+        },
+      },
+      required: ["listing_name"],
+    },
+  },
 ];
