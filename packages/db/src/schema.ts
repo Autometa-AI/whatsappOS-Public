@@ -102,8 +102,36 @@ export const agents = pgTable("agents", {
   active: boolean("active").default(true),
   inactiveReason: text("inactive_reason"),
   inactiveSince: timestamp("inactive_since", { withTimezone: true }),
+  // Phase 1 auth: nullable FK to auth.users(id). Populated in Phase 2 when
+  // existing agent rows are linked to login accounts. References auth.users
+  // by uuid only — Drizzle doesn't model Supabase's auth schema, hence no
+  // .references() chain here.
+  userId: uuid("user_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
 });
+
+// Phase 1 auth: maps Supabase auth.users -> brokerages with a role.
+// A user can belong to multiple brokerages; one role per (user, brokerage).
+export const brokerageMembers = pgTable(
+  "brokerage_members",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull(),
+    role: text("role", { enum: ["admin", "agent", "observer"] }).notNull().default("agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
+  },
+  (t) => ({
+    userBrokerageUnique: uniqueIndex("brokerage_members_user_brokerage_uniq").on(
+      t.userId,
+      t.brokerageId,
+    ),
+    userIdx: index("brokerage_members_user_id_idx").on(t.userId),
+    brokerageIdx: index("brokerage_members_brokerage_id_idx").on(t.brokerageId),
+  }),
+);
 
 export const agentAvailability = pgTable(
   "agent_availability",

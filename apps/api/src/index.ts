@@ -4,10 +4,12 @@ import { QUEUE, createLogger, getEnv, redisConnectionFromUrl } from "@whatsappos
 import { Queue } from "bullmq";
 import { Hono } from "hono";
 import { logger as honoLogger } from "hono/logger";
+import { dashboardAuth } from "./lib/auth-middleware";
 import { createChatRoute } from "./routes/chat";
 import { createDashboardRoute } from "./routes/dashboard";
 import { createDemoTriggerRoute } from "./routes/demo-trigger";
 import { healthRoute } from "./routes/health";
+import { createLoginRoute } from "./routes/login";
 import { createOAuthGoogleRoute } from "./routes/oauth-google";
 import { createPwaRoute } from "./routes/pwa";
 import { createSlackActionRoute } from "./routes/slack-action";
@@ -62,6 +64,10 @@ export function buildApp(opts: { inboundQueue?: Queue } = {}) {
   );
   app.route("/", createSlackActionRoute({ db, log }));
   app.route("/", createSlackCommandsRoute({ db, log }));
+  app.route("/", createLoginRoute({ db, log }));
+  // Auth gate — applies only to /dashboard/*. Lead-facing routes
+  // (/twilio/*, /slack/*, /chat, /demo, /oauth/*, /health) stay open.
+  app.use("/dashboard/*", dashboardAuth({ db }));
   app.route("/", createDashboardRoute({ db, log }));
   app.route("/", createDemoTriggerRoute({ db, log }));
   app.route("/", createChatRoute({ db, log }));

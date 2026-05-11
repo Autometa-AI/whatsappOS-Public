@@ -1464,6 +1464,11 @@ function renderSidebar(
         <span class="label">Developer mode<span class="sub">${devMode ? "Showing internal flow" : "Show internal flow"}</span></span>
       </button>
     </form>
+    <form method="POST" action="/logout" style="margin-top:0.5rem;">
+      <button type="submit" style="background:none;border:none;width:100%;padding:0.5rem 0.625rem;cursor:pointer;text-align:left;font:inherit;color:var(--muted);font-size:0.8125rem;border-radius:8px;">
+        <span style="margin-right:0.375rem;">↪</span> Sign out
+      </button>
+    </form>
   </div>
 </aside>`;
 }

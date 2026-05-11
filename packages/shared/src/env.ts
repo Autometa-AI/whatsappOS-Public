@@ -14,7 +14,7 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL required"),
   SUPABASE_URL: z.string().url(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
-  SUPABASE_ANON_KEY: z.string().min(1).optional(),
+  SUPABASE_ANON_KEY: z.string().min(1),
   SUPABASE_PROJECT_REF: z.string().min(1).optional(),
   SUPABASE_ACCESS_TOKEN: z.string().min(1).optional(),
 
