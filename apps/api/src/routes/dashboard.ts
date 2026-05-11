@@ -53,8 +53,15 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
   });
 
   // Toggle the brokerage AI pause flag. Used as the emergency stop button.
+  // Writes an audit_log entry on every flip so we have a permanent record of
+  // WHO paused/resumed the AI and WHEN — compliance + traceability for
+  // brokerage admins reviewing system behavior after an incident.
   route.post("/dashboard/:slug/ai-pause", async (c) => {
+    const user = c.get("user");
     const slug = c.req.param("slug");
+    if (slug !== user.brokerageSlug) {
+      return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}`, 303);
+    }
     const form = await c.req.formData();
     const action = String(form.get("action") ?? "");
     const reason = String(form.get("reason") ?? "manual");
@@ -64,9 +71,23 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
           SET ai_paused = ${newValue},
               ai_paused_reason = ${newValue ? reason : null},
               ai_paused_at = ${newValue ? sql`now()` : sql`NULL`}
-          WHERE slug = ${slug}`,
+          WHERE id = ${user.brokerageId}`,
     );
-    deps.log.info("dashboard ai-pause toggled", { slug, paused: newValue, reason });
+    await deps.db.execute(sql`
+      INSERT INTO audit_log (brokerage_id, actor, event_type, metadata)
+      VALUES (
+        ${user.brokerageId},
+        ${user.userId},
+        ${newValue ? "ai_paused" : "ai_resumed"},
+        ${sql`${JSON.stringify({ reason, actor_email: user.email, role: user.role })}::jsonb`}
+      )
+    `);
+    deps.log.info("dashboard ai-pause toggled", {
+      slug,
+      paused: newValue,
+      reason,
+      actor: user.email,
+    });
     return c.redirect(`/dashboard/${encodeURIComponent(slug)}`, 303);
   });
 
