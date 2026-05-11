@@ -81,16 +81,34 @@ export function createDashboardMembersRoute(deps: MembersRouteDeps): Hono<Dashbo
       userId = invite.userId;
     } catch (err) {
       if (err instanceof AuthError && (err.status === 422 || err.status === 400)) {
-        // User already exists in auth.users — find them and just add membership.
+        // 400 = invalid email per Supabase's domain check; 422 = user exists.
+        // Try lookup first — if they exist, we can still add the membership.
         const existing = await findUserByEmail(email);
-        if (!existing) {
-          deps.log.warn("invite returned 422 but findUserByEmail empty", { email });
-          return c.redirect(membersUrl(slug, { error: "Could not invite — user lookup failed." }), 303);
+        if (existing) {
+          userId = existing.id;
+        } else {
+          const msg =
+            err.message.includes("email_address_invalid")
+              ? `${email} isn't a valid email (Supabase rejected the domain). Use a real address.`
+              : "Could not invite — user lookup failed.";
+          deps.log.warn("invite 4xx, no existing user", { email, err: err.message });
+          return c.redirect(membersUrl(slug, { error: msg }), 303);
         }
-        userId = existing.id;
+      } else if (err instanceof AuthError && err.status === 429) {
+        deps.log.warn("invite hit Supabase email rate limit", { email });
+        return c.redirect(
+          membersUrl(slug, {
+            error:
+              "Email rate limit reached (Supabase free tier ≈ 2 invites/hour). Wait ~1 hour or set up custom SMTP in Supabase Auth settings.",
+          }),
+          303,
+        );
       } else {
         deps.log.error("invite failed", { email, err: (err as Error).message });
-        return c.redirect(membersUrl(slug, { error: "Invite failed. Try again or contact support." }), 303);
+        return c.redirect(
+          membersUrl(slug, { error: `Invite failed: ${(err as Error).message.slice(0, 120)}` }),
+          303,
+        );
       }
     }
 
