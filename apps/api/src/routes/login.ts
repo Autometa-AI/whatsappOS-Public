@@ -15,7 +15,14 @@ import type { Logger } from "@whatsappos/shared";
 import { Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import { html, raw } from "hono/html";
-import { AuthError, SESSION_COOKIE_NAME, loadBrokerageMembership, signInWithPassword } from "../lib/auth";
+import {
+  AuthError,
+  SESSION_COOKIE_NAME,
+  getCurrentUser,
+  loadBrokerageMembership,
+  signInWithPassword,
+} from "../lib/auth";
+import { homePathForRole } from "../lib/auth-middleware";
 
 export interface LoginRouteDeps {
   db: Database;
@@ -24,6 +31,16 @@ export interface LoginRouteDeps {
 
 export function createLoginRoute(deps: LoginRouteDeps): Hono {
   const route = new Hono();
+
+  // Root + bare /dashboard: redirect to the user's dashboard if logged in,
+  // or to /login if not. Avoids the bare 404 when someone hits the host.
+  const rootHandler = async (c: Parameters<Parameters<typeof route.get>[1]>[0]) => {
+    const user = await getCurrentUser(c, deps.db);
+    if (!user) return c.redirect("/login", 303);
+    return c.redirect(homePathForRole(user), 303);
+  };
+  route.get("/", rootHandler);
+  route.get("/dashboard", rootHandler);
 
   route.get("/login", (c) => {
     const error = c.req.query("error");
