@@ -56,3 +56,4 @@ tmp/
 temp/
 scratch/
 *.tmp
+.claude/scheduled_tasks.lock
