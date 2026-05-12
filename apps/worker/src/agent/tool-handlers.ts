@@ -628,6 +628,12 @@ async function sendPickerTemplate(
     contentSid: string | undefined;
     contentVariables?: Record<string, string>;
     bodySnapshot: string;
+    /**
+     * Buttons / list items the picker shows. Stored on the outbound
+     * message row so the /chat dev UI can render clickable buttons
+     * identical to what WhatsApp displays.
+     */
+    actions: Array<{ id: string; title: string; description?: string }>;
   },
 ): Promise<{ _finalized: true; _messageId: string } | { error: string }> {
   if (!args.contentSid) {
@@ -651,6 +657,7 @@ async function sendPickerTemplate(
       contentSid: args.contentSid,
       contentVariables: args.contentVariables,
       bodySnapshot: args.bodySnapshot,
+      actions: args.actions,
     },
   });
   return { _finalized: true, _messageId: result.messageId };
@@ -662,16 +669,27 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     return sendPickerTemplate(ctx, {
       contentSid: env.TWILIO_CONTENT_SID_TRANSACTION_TYPE_PICKER,
       bodySnapshot: "Perfect. Let's narrow it down. What are you looking for?",
+      actions: [
+        { id: "buy_ready", title: "Buy a ready property" },
+        { id: "rent", title: "Rent a place" },
+        { id: "off_plan", title: "Off-plan project" },
+      ],
     });
   },
   ask_bedrooms: async (_input, ctx) => {
     const env = getEnv();
-    // Prefer v2 (includes "Flexible / Multiple") and fall back to v1
-    // if v2 SID is not yet set in this environment.
     return sendPickerTemplate(ctx, {
-      contentSid: env.TWILIO_CONTENT_SID_BEDROOMS_PICKER_V2
-        ?? env.TWILIO_CONTENT_SID_BEDROOMS_PICKER,
+      contentSid: env.TWILIO_CONTENT_SID_BEDROOMS_PICKER_V2,
       bodySnapshot: "How many bedrooms are you looking for?",
+      actions: [
+        { id: "studio", title: "Studio", description: "0 bedrooms" },
+        { id: "1br", title: "1 bedroom" },
+        { id: "2br", title: "2 bedrooms" },
+        { id: "3br", title: "3 bedrooms" },
+        { id: "4br", title: "4 bedrooms" },
+        { id: "5br_plus", title: "5+ bedrooms" },
+        { id: "flexible_bedrooms", title: "Flexible / Multiple", description: "I'd consider a range" },
+      ],
     });
   },
   ask_financing: async (_input, ctx) => {
@@ -679,6 +697,11 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     return sendPickerTemplate(ctx, {
       contentSid: env.TWILIO_CONTENT_SID_FINANCING_PICKER,
       bodySnapshot: "How are you financing?",
+      actions: [
+        { id: "cash", title: "Cash" },
+        { id: "mortgage", title: "Mortgage" },
+        { id: "both", title: "Both / Unsure" },
+      ],
     });
   },
   ask_timeline: async (_input, ctx) => {
@@ -686,6 +709,11 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     return sendPickerTemplate(ctx, {
       contentSid: env.TWILIO_CONTENT_SID_TIMELINE_PICKER,
       bodySnapshot: "When are you looking to move?",
+      actions: [
+        { id: "within_month", title: "Within a month" },
+        { id: "one_to_three", title: "1-3 months" },
+        { id: "just_looking", title: "Just exploring" },
+      ],
     });
   },
   confirm_viewing: async (input, ctx) => {
@@ -696,6 +724,11 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
       contentSid: env.TWILIO_CONTENT_SID_VIEWING_CONFIRM,
       contentVariables: { "1": display },
       bodySnapshot: `Want me to set up a viewing for ${display}?`,
+      actions: [
+        { id: "yes_viewing", title: "Yes, book it" },
+        { id: "more_listings", title: "Show me others" },
+        { id: "talk_human", title: "Talk to an agent" },
+      ],
     });
   },
 
@@ -755,11 +788,15 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     if (!sid) return { error: "interactive_disabled" };
 
     const variables: Record<string, string> = {};
+    const actions: Array<{ id: string; title: string; description?: string }> = [];
     for (let i = 0; i < dates.length; i++) {
       const [iso, info] = dates[i]!;
+      const title = info.label.slice(0, 24);
+      const desc = `${info.count} slot${info.count === 1 ? "" : "s"}`.slice(0, 72);
       variables[`${i + 1}id`] = iso;
-      variables[`${i + 1}title`] = info.label.slice(0, 24);
-      variables[`${i + 1}desc`] = `${info.count} slot${info.count === 1 ? "" : "s"}`.slice(0, 72);
+      variables[`${i + 1}title`] = title;
+      variables[`${i + 1}desc`] = desc;
+      actions.push({ id: iso, title, description: desc });
     }
     const snapshot =
       `Which date works for the viewing? Available: ` +
@@ -769,6 +806,7 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
       contentSid: sid,
       contentVariables: variables,
       bodySnapshot: snapshot,
+      actions,
     });
   },
 
@@ -815,6 +853,7 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     if (!sid) return { error: "interactive_disabled" };
 
     const variables: Record<string, string> = { date_label: dateLabel.slice(0, 50) };
+    const actions: Array<{ id: string; title: string; description?: string }> = [];
     for (let i = 0; i < times.length; i++) {
       const slot = times[i]!;
       const timeLabel = new Date(slot.startIso).toLocaleTimeString("en-GB", {
@@ -822,10 +861,11 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
         hour: "numeric",
         minute: "2-digit",
         hour12: true,
-      });
+      }).slice(0, 24);
       variables[`${i + 1}id`] = slot.startIso;
-      variables[`${i + 1}title`] = timeLabel.slice(0, 24);
+      variables[`${i + 1}title`] = timeLabel;
       variables[`${i + 1}desc`] = "60 min";
+      actions.push({ id: slot.startIso, title: timeLabel, description: "60 min" });
     }
     const snapshot =
       `Which time works on ${dateLabel}? Available: ` +
@@ -844,6 +884,7 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
       contentSid: sid,
       contentVariables: variables,
       bodySnapshot: snapshot,
+      actions,
     });
   },
 };

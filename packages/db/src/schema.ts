@@ -395,6 +395,14 @@ export const messages = pgTable(
     batchSize: integer("batch_size"),
     // H4: 'pending' is set during the two-phase send before Twilio confirms.
     status: text("status", { enum: ["pending", "sent", "failed", "anonymized"] }).default("sent"),
+    // /chat parity with WhatsApp interactive Content templates. Set on
+    // outbound rows when the bot sends a picker (quick-reply or list).
+    // Each action is { id, title, description? }. The /chat UI reads
+    // this to render clickable buttons; clicks dispatch through the
+    // agent loop exactly like a Twilio button tap (buttonPayload).
+    interactiveActions: jsonb("interactive_actions").$type<
+      Array<{ id: string; title: string; description?: string }>
+    >(),
     sentAt: timestamp("sent_at", { withTimezone: true }).default(sql`now()`),
   },
   (t) => [

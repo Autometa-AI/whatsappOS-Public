@@ -40,6 +40,14 @@ export type SendContent =
       contentSid: string;
       contentVariables?: Record<string, string>;
       bodySnapshot: string;
+      /**
+       * Buttons / list items being shown to the lead. Stored on the
+       * outbound message row so the /chat dev UI can render the same
+       * clickable buttons WhatsApp shows. Optional but recommended for
+       * every picker. Each action's `id` becomes the buttonPayload /
+       * listId when the user taps it.
+       */
+      actions?: Array<{ id: string; title: string; description?: string }>;
     };
 
 export interface TwoPhaseSendArgs {
@@ -108,6 +116,9 @@ export async function sendWhatsAppTwoPhase(
 
   // Phase 1: insert pending row. The id will also serve as our app-side
   // idempotency token surfaced via Twilio's StatusCallback later.
+  const interactiveActions =
+    content.kind === "interactive" && content.actions ? content.actions : null;
+
   const [inserted] = await db
     .insert(messages)
     .values({
@@ -119,6 +130,7 @@ export async function sendWhatsAppTwoPhase(
       agentActionJson: args.agentActionJson as never,
       wasBatched: args.wasBatched ?? false,
       batchSize: args.batchSize,
+      interactiveActions,
     })
     .returning({ id: messages.id });
 

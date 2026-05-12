@@ -68,7 +68,17 @@ export function createChatRoute(deps: ChatRouteDeps): Hono {
     const phone = decodeURIComponent(c.req.param("phone"));
     const form = await c.req.formData();
     const body = String(form.get("body") ?? "").trim();
-    if (!body) return c.redirect(`/chat/${encodeURIComponent(phone)}`);
+    // /chat parity with WhatsApp button taps: when the user clicks one
+    // of the rendered picker buttons, the form submits with the button's
+    // payload id + title text. We dispatch through runAgent with the
+    // same `interactive` shape the Twilio webhook builds, so the agent
+    // loop sees an identical signal (interactive.buttonPayload for
+    // 3-button pickers, listId for date/time/listing pickers).
+    const buttonPayloadRaw = String(form.get("button_payload") ?? "").trim();
+    const buttonPayload = buttonPayloadRaw.length > 0 ? buttonPayloadRaw : null;
+    if (!body && !buttonPayload) {
+      return c.redirect(`/chat/${encodeURIComponent(phone)}`);
+    }
 
     // 1. Resolve / create lead + conversation.
     const ids = await ensureLeadAndConversation(deps.db, phone);
@@ -79,7 +89,7 @@ export function createChatRoute(deps: ChatRouteDeps): Hono {
       .values({
         conversationId: ids.conversationId,
         direction: "inbound",
-        body,
+        body: body || buttonPayload || "",
         twilioSid: `chat-dev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         status: "sent",
       })
@@ -87,7 +97,23 @@ export function createChatRoute(deps: ChatRouteDeps): Hono {
     const messageId = inserted[0]?.id;
     if (!messageId) return c.text("insert failed", 500);
 
-    // 3. Run the agent loop INLINE (skipping BullMQ + 8s debounce) so the
+    // 3. Build the same `interactive` payload the Twilio webhook builds
+    //    for real button taps. Heuristic for distinguishing button vs
+    //    list selection: quick-reply Content templates use SHORT,
+    //    well-known IDs (start_ai, buy_ready, etc.). List picker items
+    //    use longer dynamic IDs (ISO timestamps, UUIDs). We classify by
+    //    length — anything ≥10 chars goes to listId.
+    const isLikelyListId = buttonPayload != null && buttonPayload.length >= 10;
+    const interactive = buttonPayload
+      ? {
+          buttonPayload: isLikelyListId ? null : buttonPayload,
+          buttonText: body || null,
+          listId: isLikelyListId ? buttonPayload : null,
+          repliedToMessageSid: null,
+        }
+      : null;
+
+    // 4. Run the agent loop INLINE (skipping BullMQ + 8s debounce) so the
     //    response is visible immediately in the browser.
     process.env.CHAT_DEV_MODE = "1";
     try {
@@ -96,6 +122,7 @@ export function createChatRoute(deps: ChatRouteDeps): Hono {
         log: deps.log,
         conversationId: ids.conversationId,
         messageId,
+        interactive,
       });
     } catch (err) {
       deps.log.error("chat: agent loop crashed", {
@@ -118,6 +145,9 @@ type HistoryRow = Record<string, unknown> & {
   body_anonymized: boolean;
   sent_at: Date | string;
   status: string;
+  interactive_actions:
+    | Array<{ id: string; title: string; description?: string }>
+    | null;
 };
 
 function fmtTime(t: Date | string): string {
@@ -129,7 +159,8 @@ async function loadHistory(db: Database, phone: string): Promise<HistoryRow[]> {
   const env = getEnv();
   const rows = (await db.execute<HistoryRow>(
     sql`
-      SELECT m.id, m.direction, m.body, m.body_anonymized, m.sent_at, m.status
+      SELECT m.id, m.direction, m.body, m.body_anonymized, m.sent_at, m.status,
+             m.interactive_actions
       FROM messages m
       INNER JOIN conversations c ON c.id = m.conversation_id
       INNER JOIN leads l ON l.id = c.lead_id
@@ -216,7 +247,27 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
       }
       const role = m.direction === "inbound" ? "user" : "agent";
       const body = m.body_anonymized ? "(deleted)" : m.body;
-      return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}</div><div class="meta">${role} · ${fmtTime(m.sent_at)} · ${m.status}</div></div>`;
+      // /chat parity with WhatsApp: when an outbound message has
+      // interactive_actions (a Twilio Content template with quick-reply
+      // or list buttons), render the same buttons here as clickable
+      // pills. Click → POST /send with hidden buttonPayload, dispatched
+      // through the agent loop exactly like a real Twilio button tap.
+      const actionsHtml =
+        m.direction === "outbound" && Array.isArray(m.interactive_actions) && m.interactive_actions.length > 0
+          ? `<div class="actions">${m.interactive_actions
+              .map(
+                (a) =>
+                  `<form class="action-form" method="POST" action="/chat/${encodeURIComponent(phone)}/send">
+                    <input type="hidden" name="button_payload" value="${escapeHtml(a.id)}">
+                    <input type="hidden" name="body" value="${escapeHtml(a.title)}">
+                    <button type="submit" class="action-btn">${escapeHtml(a.title)}${
+                      a.description ? `<span class="action-desc">${escapeHtml(a.description)}</span>` : ""
+                    }</button>
+                  </form>`,
+              )
+              .join("")}</div>`
+          : "";
+      return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}</div>${actionsHtml}<div class="meta">${role} · ${fmtTime(m.sent_at)} · ${m.status}</div></div>`;
     })
     .join("");
 
@@ -253,6 +304,13 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
   button.copy-log { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; font-size: 0.8125rem; padding: 0.25rem 0.625rem; font-weight: 500; }
   button.copy-log:hover { color: var(--fg); border-color: var(--muted); }
   button.copy-log.copied { color: var(--brand); border-color: var(--brand); }
+  /* Interactive picker buttons (parity with WhatsApp quick-reply / list). */
+  .actions { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.375rem; max-width: 100%; }
+  .action-form { display: block; margin: 0; }
+  .action-btn { display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; padding: 0.625rem 0.875rem; background: var(--card); border: 1px solid var(--brand-soft, #cfe0d9); border-radius: 12px; color: var(--brand); font-weight: 500; cursor: pointer; font-size: 0.9375rem; line-height: 1.3; transition: background 100ms, border-color 100ms; }
+  .action-btn:hover { background: var(--brand-tint, #e8efeb); border-color: var(--brand); }
+  .action-btn:active { transform: translateY(1px); }
+  .action-desc { color: var(--muted); font-size: 0.75rem; font-weight: 400; margin-top: 0.125rem; }
   textarea.transcript-source { position: absolute; left: -9999px; top: -9999px; opacity: 0; pointer-events: none; }
   </style></head><body><div class="container">
 <div class="toolbar"><a href="/chat">← all threads</a><div class="toolbar-right"><button type="button" class="copy-log" onclick="copyTranscript(this)">Copy log</button><form class="reset" method="POST" action="/chat/${encodeURIComponent(phone)}/reset" onsubmit="return confirm('Wipe this lead and start over?');"><button type="submit">Reset</button></form></div></div>

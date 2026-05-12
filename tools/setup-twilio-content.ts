@@ -51,21 +51,6 @@ interface ContentTemplate {
 }
 
 const templates: ContentTemplate[] = [
-  {
-    friendly_name: "welcome_menu",
-    language: "en",
-    variables: { "1": "Dubai Sky Realty", "2": "12345" },
-    types: {
-      "twilio/quick-reply": {
-        body: "Hi, this is *{{1}}* (RERA {{2}}). Our agents are with other clients right now, so I'll get you started.\n\nI'm the AI receptionist. Tap one to begin:",
-        actions: [
-          { id: "start_ai", title: "Start with AI" },
-          { id: "wait_human", title: "Wait for agent" },
-          { id: "opt_out", title: "Stop messaging" },
-        ],
-      },
-    },
-  },
   // welcome_menu_v2 — rewritten to be warmer + explain the AI's value
   // ("you never have to repeat yourself" hook). Per-broker feedback.
   // "aren't available" covers both off-hours AND with-other-clients
@@ -101,24 +86,6 @@ const templates: ContentTemplate[] = [
           { id: "buy_ready", title: "Buy a ready property" },
           { id: "rent", title: "Rent a place" },
           { id: "off_plan", title: "Off-plan project" },
-        ],
-      },
-    },
-  },
-  {
-    friendly_name: "bedrooms_picker",
-    language: "en",
-    types: {
-      "twilio/list-picker": {
-        body: "How many bedrooms are you looking for?",
-        button: "Choose bedrooms",
-        items: [
-          { id: "studio", item: "Studio", description: "0 bedrooms" },
-          { id: "1br", item: "1 bedroom" },
-          { id: "2br", item: "2 bedrooms" },
-          { id: "3br", item: "3 bedrooms" },
-          { id: "4br", item: "4 bedrooms" },
-          { id: "5br_plus", item: "5+ bedrooms" },
         ],
       },
     },

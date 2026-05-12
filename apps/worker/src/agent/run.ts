@@ -609,20 +609,29 @@ interface AgentContextLite {
  * into a tool call. The viewing_confirm template is here so it auto-uses
  * buttons when the AI happens to invoke that template (Phase 5).
  */
+interface InteractiveTemplateDescriptor {
+  sid: string;
+  sendVariablesFromBrokerage: boolean;
+  actions: Array<{ id: string; title: string; description?: string }>;
+}
+
 function interactiveSidForTemplate(
   templateKey: string,
-): { sid: string; sendVariablesFromBrokerage: boolean } | null {
+): InteractiveTemplateDescriptor | null {
   const env = getEnv();
   switch (templateKey) {
     case "welcome_consent_gate":
-      // Prefer v2 (warmer copy, "aren't available" phrasing) when its
-      // SID is configured. Fall back to v1 for environments that haven't
-      // yet run the v2 setup.
       return env.TWILIO_CONTENT_SID_WELCOME_MENU_V2
-        ? { sid: env.TWILIO_CONTENT_SID_WELCOME_MENU_V2, sendVariablesFromBrokerage: true }
-        : env.TWILIO_CONTENT_SID_WELCOME_MENU
-          ? { sid: env.TWILIO_CONTENT_SID_WELCOME_MENU, sendVariablesFromBrokerage: true }
-          : null;
+        ? {
+            sid: env.TWILIO_CONTENT_SID_WELCOME_MENU_V2,
+            sendVariablesFromBrokerage: true,
+            actions: [
+              { id: "start_ai", title: "Chat with AI now" },
+              { id: "wait_human", title: "Wait for an agent" },
+              { id: "opt_out", title: "Stop messaging" },
+            ],
+          }
+        : null;
     default:
       return null;
   }
@@ -670,6 +679,7 @@ async function sendTemplate(
         contentSid: interactive.sid,
         contentVariables: variables,
         bodySnapshot: body,
+        actions: interactive.actions,
       },
       log,
     });
