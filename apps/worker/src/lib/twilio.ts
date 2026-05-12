@@ -125,14 +125,23 @@ export async function sendWhatsAppTwoPhase(
       })());
 
   // Body to STORE in the messages row. For text sends, that's the body
-  // itself. For interactive sends, it's the rendered snapshot (so the AI
-  // history + dashboard see what was actually shown to the lead).
-  const bodyForStorage = content.kind === "text" ? content.body : content.bodySnapshot;
+  // itself. For interactive sends, the rendered snapshot. For media sends,
+  // the caption (which is what WhatsApp shows above the attachment).
+  const bodyForStorage =
+    content.kind === "text"
+      ? content.body
+      : content.kind === "interactive"
+        ? content.bodySnapshot
+        : content.body;
 
   // Phase 1: insert pending row. The id will also serve as our app-side
   // idempotency token surfaced via Twilio's StatusCallback later.
   const interactiveActions =
     content.kind === "interactive" && content.actions ? content.actions : null;
+
+  const mediaUrlsForStorage = content.kind === "media" ? [content.mediaUrl] : null;
+  const mediaFilenameForStorage =
+    content.kind === "media" ? content.mediaFilename ?? null : null;
 
   const [inserted] = await db
     .insert(messages)
@@ -146,6 +155,8 @@ export async function sendWhatsAppTwoPhase(
       wasBatched: args.wasBatched ?? false,
       batchSize: args.batchSize,
       interactiveActions,
+      mediaUrls: mediaUrlsForStorage,
+      mediaFilename: mediaFilenameForStorage,
     })
     .returning({ id: messages.id });
 
@@ -178,16 +189,30 @@ export async function sendWhatsAppTwoPhase(
     // interactive sends → contentSid + contentVariables (JSON-stringified
     // per Twilio SDK requirement).
     const baseParams = { from: fromPhone, to: toAddress };
-    const params =
-      content.kind === "text"
-        ? { ...baseParams, body: content.body }
-        : {
-            ...baseParams,
-            contentSid: content.contentSid,
-            ...(content.contentVariables
-              ? { contentVariables: JSON.stringify(content.contentVariables) }
-              : {}),
-          };
+    let params:
+      | (typeof baseParams & { body: string })
+      | (typeof baseParams & { contentSid: string; contentVariables?: string })
+      | (typeof baseParams & { body: string; mediaUrl: string[] });
+    if (content.kind === "text") {
+      params = { ...baseParams, body: content.body };
+    } else if (content.kind === "interactive") {
+      params = {
+        ...baseParams,
+        contentSid: content.contentSid,
+        ...(content.contentVariables
+          ? { contentVariables: JSON.stringify(content.contentVariables) }
+          : {}),
+      };
+    } else {
+      // kind === "media": Twilio fetches mediaUrl at send time and forwards
+      // it as a WhatsApp attachment. body becomes the caption shown above
+      // the file in WhatsApp.
+      params = {
+        ...baseParams,
+        body: content.body,
+        mediaUrl: [content.mediaUrl],
+      };
+    }
     const result = await client.messages.create(params);
     twilioSid = result.sid;
   } catch (err) {

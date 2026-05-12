@@ -383,6 +383,11 @@ export const messages = pgTable(
     codeSwitched: boolean("code_switched").default(false),
     mediaUrls: text("media_urls").array(),
     mediaTypes: text("media_types").array(),
+    // Outbound media sends (brochure PDFs etc.) store the filename here so
+    // the /chat UI can render a labeled link. Twilio itself derives the
+    // displayed filename from the Content-Disposition of mediaUrl, so this
+    // column is for our UI only — not pushed to Twilio.
+    mediaFilename: text("media_filename"),
     voiceTranscript: text("voice_transcript"),
     imageDescription: text("image_description"),
     twilioSid: text("twilio_sid").unique(),
