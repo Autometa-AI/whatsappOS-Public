@@ -148,6 +148,12 @@ type HistoryRow = Record<string, unknown> & {
   interactive_actions:
     | Array<{ id: string; title: string; description?: string }>
     | null;
+  // Outbound media sends (off-plan brochure PDFs etc.) populate
+  // media_urls (single-element array) + media_filename. The chat UI
+  // renders an 📎 attachment link inside the agent bubble below the
+  // caption body.
+  media_urls: string[] | null;
+  media_filename: string | null;
 };
 
 function fmtTime(t: Date | string): string {
@@ -160,7 +166,7 @@ async function loadHistory(db: Database, phone: string): Promise<HistoryRow[]> {
   const rows = (await db.execute<HistoryRow>(
     sql`
       SELECT m.id, m.direction, m.body, m.body_anonymized, m.sent_at, m.status,
-             m.interactive_actions
+             m.interactive_actions, m.media_urls, m.media_filename
       FROM messages m
       INNER JOIN conversations c ON c.id = m.conversation_id
       INNER JOIN leads l ON l.id = c.lead_id
@@ -267,7 +273,17 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
               )
               .join("")}</div>`
           : "";
-      return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}</div>${actionsHtml}<div class="meta">${role} · ${fmtTime(m.sent_at)} · ${m.status}</div></div>`;
+      // Outbound media attachments (off-plan brochure PDFs etc.) — render
+      // a clickable 📎 link below the caption body so the operator can
+      // verify the right brochure was sent without hitting WhatsApp.
+      const mediaUrl =
+        m.direction === "outbound" && Array.isArray(m.media_urls) && m.media_urls.length > 0
+          ? m.media_urls[0]
+          : null;
+      const mediaHtml = mediaUrl
+        ? `<a class="attachment" href="${escapeHtml(mediaUrl)}" target="_blank" rel="noopener noreferrer">📎 ${escapeHtml(m.media_filename ?? "attachment.pdf")}</a>`
+        : "";
+      return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}${mediaHtml}</div>${actionsHtml}<div class="meta">${role} · ${fmtTime(m.sent_at)} · ${m.status}</div></div>`;
     })
     .join("");
 
@@ -305,6 +321,9 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
   button.copy-log:hover { color: var(--fg); border-color: var(--muted); }
   button.copy-log.copied { color: var(--brand); border-color: var(--brand); }
   /* Interactive picker buttons (parity with WhatsApp quick-reply / list). */
+  /* Outbound media attachment link (off-plan brochure PDFs etc.) inside agent bubble. */
+  .attachment { display: inline-block; margin-top: 0.5rem; padding: 0.375rem 0.625rem; background: rgba(0,0,0,0.04); border: 1px solid var(--line); border-radius: 8px; color: var(--brand); text-decoration: none; font-size: 0.875rem; font-weight: 500; }
+  .attachment:hover { background: rgba(0,0,0,0.08); }
   .actions { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.375rem; max-width: 100%; }
   .action-form { display: block; margin: 0; }
   .action-btn { display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; padding: 0.625rem 0.875rem; background: var(--card); border: 1px solid var(--brand-soft, #cfe0d9); border-radius: 12px; color: var(--brand); font-weight: 500; cursor: pointer; font-size: 0.9375rem; line-height: 1.3; transition: background 100ms, border-color 100ms; }
