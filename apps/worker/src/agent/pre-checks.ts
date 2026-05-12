@@ -72,10 +72,14 @@ export interface PreChecksArgs {
 // IDs we set in tools/setup-twilio-content.ts. A button tap returning
 // one of these is unambiguously a lead choosing from a picker we sent.
 const TRUSTED_INTERACTIVE_PAYLOADS = new Set([
-  // welcome_menu
+  // welcome_menu (v1 + v2)
   "start_ai",
   "wait_human",
   "opt_out",
+  // transaction_type_picker
+  "buy_ready",
+  "rent",
+  "off_plan",
   // bedrooms_picker (v1 + v2)
   "studio",
   "1br",

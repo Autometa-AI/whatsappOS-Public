@@ -615,9 +615,14 @@ function interactiveSidForTemplate(
   const env = getEnv();
   switch (templateKey) {
     case "welcome_consent_gate":
-      return env.TWILIO_CONTENT_SID_WELCOME_MENU
-        ? { sid: env.TWILIO_CONTENT_SID_WELCOME_MENU, sendVariablesFromBrokerage: true }
-        : null;
+      // Prefer v2 (warmer copy, "aren't available" phrasing) when its
+      // SID is configured. Fall back to v1 for environments that haven't
+      // yet run the v2 setup.
+      return env.TWILIO_CONTENT_SID_WELCOME_MENU_V2
+        ? { sid: env.TWILIO_CONTENT_SID_WELCOME_MENU_V2, sendVariablesFromBrokerage: true }
+        : env.TWILIO_CONTENT_SID_WELCOME_MENU
+          ? { sid: env.TWILIO_CONTENT_SID_WELCOME_MENU, sendVariablesFromBrokerage: true }
+          : null;
     default:
       return null;
   }

@@ -66,6 +66,45 @@ const templates: ContentTemplate[] = [
       },
     },
   },
+  // welcome_menu_v2 — rewritten to be warmer + explain the AI's value
+  // ("you never have to repeat yourself" hook). Per-broker feedback.
+  // "aren't available" covers both off-hours AND with-other-clients
+  // scenarios; v1's "with other clients" was wrong at 3 AM Friday.
+  {
+    friendly_name: "welcome_menu_v2",
+    language: "en",
+    variables: { "1": "Dubai Sky Realty", "2": "12345" },
+    types: {
+      "twilio/quick-reply": {
+        body: "Hi! Thanks for reaching out to *{{1}}* (RERA {{2}}).\n\nOur agents aren't available right now, but we really appreciate you contacting us.\n\nWhile they free up, I'm the AI receptionist. I can answer questions about our listings, understand what you're looking for, and pass your requirements directly to an agent. When they take over, they pick up exactly where we left off so you never have to repeat yourself.\n\nTap one below to begin:",
+        actions: [
+          { id: "start_ai", title: "Chat with AI now" },
+          { id: "wait_human", title: "Wait for an agent" },
+          { id: "opt_out", title: "Stop messaging" },
+        ],
+      },
+    },
+  },
+  // transaction_type_picker — buy / rent / off-plan. Replaces the
+  // text "Are you looking to buy or rent?" question. Off-plan is the
+  // third option per broker request (off-plan is ~40% of Dubai market).
+  // For pilot 1 the off_plan tap routes to human escalation; full
+  // off-plan flow (brochure auto-send, off_plan_projects table) lands
+  // in a multi-session follow-up (see memory/off-plan-feature.md).
+  {
+    friendly_name: "transaction_type_picker",
+    language: "en",
+    types: {
+      "twilio/quick-reply": {
+        body: "Perfect. Let's narrow it down. What are you looking for?",
+        actions: [
+          { id: "buy_ready", title: "Buy a ready property" },
+          { id: "rent", title: "Rent a place" },
+          { id: "off_plan", title: "Off-plan project" },
+        ],
+      },
+    },
+  },
   {
     friendly_name: "bedrooms_picker",
     language: "en",

@@ -218,6 +218,12 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
   // calling these; the picker IS the message.
   // ──────────────────────────────────────────────────────────────────────
   {
+    name: "ask_transaction_type",
+    description:
+      "Show the lead a transaction-type picker (3 quick-reply buttons: 'Buy a ready property' / 'Rent a place' / 'Off-plan project'). USE THIS as the FIRST qualification question — instead of typing 'are you looking to buy or rent?' as free text. When the lead taps, their reply arrives with body text like 'Off-plan project' and a marker '(selection_id: off_plan)'. Possible selection_ids: 'buy_ready' (ready-property sale), 'rent', 'off_plan' (pre-launch / under-construction project). For off_plan: acknowledge the inquiry and immediately call escalate_to_human with reason='off_plan_inquiry' so a human can share project brochures — full off-plan flow is not built yet. For buy_ready and rent: continue normal qualification (area, budget, bedrooms, timeline, financing).",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
     name: "ask_bedrooms",
     description:
       "Show the lead a bedrooms picker (list message with Studio / 1BR / 2BR / 3BR / 4BR / 5+ items they can tap). USE THIS instead of typing a free-form 'how many bedrooms?' question. After this tool succeeds, end your turn — the lead's tap will arrive as a normal inbound on their next message and you continue from there. Do not generate any text reply after calling this tool.",

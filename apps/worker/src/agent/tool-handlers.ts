@@ -657,6 +657,13 @@ async function sendPickerTemplate(
 }
 
 const PICKER_HANDLERS: Record<string, ToolHandler> = {
+  ask_transaction_type: async (_input, ctx) => {
+    const env = getEnv();
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_TRANSACTION_TYPE_PICKER,
+      bodySnapshot: "Perfect. Let's narrow it down. What are you looking for?",
+    });
+  },
   ask_bedrooms: async (_input, ctx) => {
     const env = getEnv();
     // Prefer v2 (includes "Flexible / Multiple") and fall back to v1

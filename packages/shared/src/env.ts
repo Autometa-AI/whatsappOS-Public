@@ -32,6 +32,8 @@ const EnvSchema = z.object({
   // (created via tools/setup-twilio-content.ts). Optional because the
   // worker can fall back to text outbound if a template SID is missing.
   TWILIO_CONTENT_SID_WELCOME_MENU: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_WELCOME_MENU_V2: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_TRANSACTION_TYPE_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_BEDROOMS_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_BEDROOMS_PICKER_V2: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_FINANCING_PICKER: z.string().startsWith("HX").optional(),
