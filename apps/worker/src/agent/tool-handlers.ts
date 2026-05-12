@@ -704,6 +704,21 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
       ],
     });
   },
+  ask_budget_range: async (_input, ctx) => {
+    const env = getEnv();
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_BUDGET_RANGE_PICKER,
+      bodySnapshot: "What's your budget range?",
+      actions: [
+        { id: "under_1m", title: "Under AED 1M" },
+        { id: "1_2m", title: "AED 1M-2M" },
+        { id: "2_3m", title: "AED 2M-3M" },
+        { id: "3_5m", title: "AED 3M-5M" },
+        { id: "5_10m", title: "AED 5M-10M" },
+        { id: "10m_plus", title: "AED 10M+" },
+      ],
+    });
+  },
   ask_timeline: async (_input, ctx) => {
     const env = getEnv();
     return sendPickerTemplate(ctx, {

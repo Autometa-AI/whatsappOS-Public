@@ -133,6 +133,30 @@ const templates: ContentTemplate[] = [
       },
     },
   },
+  // budget_range_picker — used by BOTH ready-property and off-plan flows.
+  // List picker (not quick-reply buttons) because 6 options doesn't fit
+  // WhatsApp's 3-button quick-reply cap. Payload IDs feed straight into
+  // budget_max as a numeric ceiling: under_1m → 1_000_000, 1_2m → 2_000_000,
+  // etc., with 10m_plus modeling "no ceiling" via a sentinel the handler
+  // resolves to a high number.
+  {
+    friendly_name: "budget_range_picker",
+    language: "en",
+    types: {
+      "twilio/list-picker": {
+        body: "What's your budget range?",
+        button: "Choose a range",
+        items: [
+          { id: "under_1m", item: "Under AED 1M" },
+          { id: "1_2m", item: "AED 1M-2M" },
+          { id: "2_3m", item: "AED 2M-3M" },
+          { id: "3_5m", item: "AED 3M-5M" },
+          { id: "5_10m", item: "AED 5M-10M" },
+          { id: "10m_plus", item: "AED 10M+" },
+        ],
+      },
+    },
+  },
   // Bedrooms v2 — adds "Flexible / Multiple" so leads who want a range
   // (e.g. "1 or 2 BR") can tap one tile that triggers a text follow-up.
   // The system prompt instructs the AI to ask which counts work and

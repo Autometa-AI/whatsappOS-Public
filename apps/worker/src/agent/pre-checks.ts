@@ -88,6 +88,13 @@ const TRUSTED_INTERACTIVE_PAYLOADS = new Set([
   "4br",
   "5br_plus",
   "flexible_bedrooms",
+  // budget_range_picker (off-plan + ready-property flows)
+  "under_1m",
+  "1_2m",
+  "2_3m",
+  "3_5m",
+  "5_10m",
+  "10m_plus",
   // financing_picker
   "cash",
   "mortgage",

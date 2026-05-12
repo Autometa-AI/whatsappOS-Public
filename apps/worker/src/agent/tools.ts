@@ -236,6 +236,12 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
     input_schema: { type: "object", properties: {} },
   },
   {
+    name: "ask_budget_range",
+    description:
+      "Show the lead a budget range picker (list message with 6 ranges: Under AED 1M / 1M-2M / 2M-3M / 3M-5M / 5M-10M / 10M+). USE THIS instead of typing 'what's your budget?' as text. Works for BOTH ready-property and off-plan flows. When the lead taps, their reply arrives with body text like 'AED 1M-2M' and a marker '(selection_id: 1_2m)'. The selection_id maps to a ceiling in AED: under_1m=1M, 1_2m=2M, 2_3m=3M, 3_5m=5M, 5_10m=10M, 10m_plus=open-ended (treat as no ceiling for matching). End your turn after calling.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
     name: "ask_timeline",
     description:
       "Show the lead a timeline picker (3 quick-reply buttons: Within a month / 1-3 months / Just exploring). USE THIS instead of typing 'when are you looking to move?' as text. End your turn after calling.",

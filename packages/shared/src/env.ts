@@ -34,6 +34,7 @@ const EnvSchema = z.object({
   TWILIO_CONTENT_SID_WELCOME_MENU_V2: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_TRANSACTION_TYPE_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_BEDROOMS_PICKER_V2: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_BUDGET_RANGE_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_FINANCING_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_TIMELINE_PICKER: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_VIEWING_CONFIRM: z.string().startsWith("HX").optional(),
