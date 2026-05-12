@@ -1960,6 +1960,8 @@ interface LeadDetailData {
     status: string;
     agentActionJson: unknown;
     groundedListingIds: string[];
+    mediaUrls: string[] | null;
+    mediaFilename: string | null;
   }>;
   viewings: Array<{
     listingTitle: string;
@@ -2023,9 +2025,11 @@ async function loadLeadDetail(
     status: string;
     agent_action_json: unknown;
     grounded_listing_ids: string[] | null;
+    media_urls: string[] | null;
+    media_filename: string | null;
   }>(
     sql`SELECT direction, body, body_anonymized, sent_at::text, status,
-               agent_action_json, grounded_listing_ids
+               agent_action_json, grounded_listing_ids, media_urls, media_filename
         FROM messages WHERE conversation_id = ${String(r.conv_id)}::uuid
         ORDER BY sent_at ASC LIMIT 200`,
   )) as unknown as Array<Record<string, unknown>>;
@@ -2080,6 +2084,8 @@ async function loadLeadDetail(
       groundedListingIds: Array.isArray(m.grounded_listing_ids)
         ? (m.grounded_listing_ids as string[])
         : [],
+      mediaUrls: Array.isArray(m.media_urls) ? (m.media_urls as string[]) : null,
+      mediaFilename: (m.media_filename as string | null) ?? null,
     })),
     viewings: viewings.map((v) => ({
       listingTitle: String(v.title),
@@ -2163,7 +2169,16 @@ function leadDetailHtml(
       const body = m.bodyAnonymized ? "(deleted)" : m.body;
       const t = new Date(m.sentAt).toLocaleString("en-GB", { hour: "2-digit", minute: "2-digit" });
       const trace = devMode && m.direction === "outbound" ? renderTraceForOutbound(m) : "";
-      return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}</div><div class="turn-meta">${role} · ${t}${role === "agent" && m.groundedListingIds.length > 0 ? ` · grounded ${m.groundedListingIds.length}` : ""}</div></div>${trace}`;
+      // Outbound media (off-plan brochure PDFs etc.) renders inside the bubble
+      // below the caption as a clickable attachment link.
+      const mediaUrl =
+        m.direction === "outbound" && Array.isArray(m.mediaUrls) && m.mediaUrls.length > 0
+          ? m.mediaUrls[0]
+          : null;
+      const mediaHtml = mediaUrl
+        ? `<a href="${escapeHtml(mediaUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:0.5rem;padding:0.375rem 0.625rem;background:rgba(0,0,0,0.06);border:1px solid var(--line);border-radius:8px;color:var(--brand);text-decoration:none;font-size:0.8125rem;font-weight:500;">📎 ${escapeHtml(m.mediaFilename ?? "attachment.pdf")}</a>`
+        : "";
+      return `<div class="turn turn-${role}"><div class="bubble">${escapeHtml(body)}${mediaHtml}</div><div class="turn-meta">${role} · ${t}${role === "agent" && m.groundedListingIds.length > 0 ? ` · grounded ${m.groundedListingIds.length}` : ""}</div></div>${trace}`;
     })
     .join("");
   const chatCard = `<div class="card">
