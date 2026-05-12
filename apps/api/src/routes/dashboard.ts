@@ -1,5 +1,5 @@
 import { type Database, sql } from "@whatsappos/db";
-import type { Logger } from "@whatsappos/shared";
+import { type Logger, getEnv } from "@whatsappos/shared";
 import { Hono } from "hono";
 import { type DashboardEnv, type Role, requireRole } from "../lib/auth-middleware";
 
@@ -33,6 +33,11 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
   route.post("/dashboard/:slug/listings", requireRole("admin"));
   route.get("/dashboard/:slug/listings/:id/edit", requireRole("admin"));
   route.post("/dashboard/:slug/listings/:id", requireRole("admin"));
+  route.get("/dashboard/:slug/off-plan/new", requireRole("admin"));
+  route.post("/dashboard/:slug/off-plan", requireRole("admin"));
+  route.get("/dashboard/:slug/off-plan/:id/edit", requireRole("admin"));
+  route.post("/dashboard/:slug/off-plan/:id", requireRole("admin"));
+  route.post("/dashboard/:slug/off-plan/:id/delete", requireRole("admin"));
   route.get("/dashboard/:slug/settings", requireRole("admin"));
   route.post("/dashboard/:slug/settings", requireRole("admin"));
 
@@ -274,6 +279,82 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     const data = await loadListingsList(deps.db, slug, q, tx, area);
     if (!data) return c.html(notFoundPage(slug), 404);
     return c.html(listingsHtml(data, isDevMode(c.req.raw), ok, c.get("user").role));
+  });
+
+  // ── Off-plan projects ────────────────────────────────────────────────
+  // Distinct inventory from `listings` — pre-launch / under-construction
+  // developer projects. Brokers upload PDF brochures here; the bot sends
+  // them via send_brochures during the off-plan qualification flow.
+
+  route.get("/dashboard/:slug/off-plan", async (c) => {
+    const slug = c.req.param("slug");
+    const q = (c.req.query("q") ?? "").trim();
+    const status = (c.req.query("status") ?? "").trim();
+    const ok = c.req.query("ok") ?? null;
+    const data = await loadOffPlanList(deps.db, slug, q, status);
+    if (!data) return c.html(notFoundPage(slug), 404);
+    return c.html(offPlanListHtml(data, isDevMode(c.req.raw), ok, c.get("user").role));
+  });
+
+  route.get("/dashboard/:slug/off-plan/new", async (c) => {
+    const slug = c.req.param("slug");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    return c.html(offPlanFormHtml(brok, isDevMode(c.req.raw), null, null));
+  });
+
+  route.post("/dashboard/:slug/off-plan", async (c) => {
+    const slug = c.req.param("slug");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    const form = await c.req.formData();
+    const result = await createOffPlan(deps.db, brok.id, form);
+    if ("error" in result) {
+      return c.html(offPlanFormHtml(brok, isDevMode(c.req.raw), result.error, null), 400);
+    }
+    return c.redirect(
+      `/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-created`,
+      303,
+    );
+  });
+
+  route.get("/dashboard/:slug/off-plan/:id/edit", async (c) => {
+    const slug = c.req.param("slug");
+    const id = c.req.param("id");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    const proj = await loadOffPlanForEdit(deps.db, brok.id, id);
+    if (!proj) return c.html(notFoundPage(slug), 404);
+    return c.html(offPlanFormHtml(brok, isDevMode(c.req.raw), null, proj));
+  });
+
+  route.post("/dashboard/:slug/off-plan/:id", async (c) => {
+    const slug = c.req.param("slug");
+    const id = c.req.param("id");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    const form = await c.req.formData();
+    const error = await updateOffPlan(deps.db, brok.id, id, form);
+    if (error) {
+      const proj = await loadOffPlanForEdit(deps.db, brok.id, id);
+      return c.html(offPlanFormHtml(brok, isDevMode(c.req.raw), error, proj), 400);
+    }
+    return c.redirect(
+      `/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-updated`,
+      303,
+    );
+  });
+
+  route.post("/dashboard/:slug/off-plan/:id/delete", async (c) => {
+    const slug = c.req.param("slug");
+    const id = c.req.param("id");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    await deleteOffPlan(deps.db, brok.id, id);
+    return c.redirect(
+      `/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-deleted`,
+      303,
+    );
   });
 
   return route;
@@ -1491,6 +1572,8 @@ function renderSidebar(
     <div class="side-nav-section">Inventory</div>
     ${link("listings", "Listings", "⌂", `/dashboard/${slugEnc}/listings`)}
     ${isAdmin ? link("listings-new", "+ Add listing", "+", `/dashboard/${slugEnc}/listings/new`, "add") : ""}
+    ${link("off-plan", "Off-plan", "▭", `/dashboard/${slugEnc}/off-plan`)}
+    ${isAdmin ? link("off-plan-new", "+ Add off-plan", "+", `/dashboard/${slugEnc}/off-plan/new`, "add") : ""}
 
     <div class="side-nav-section">People</div>
     ${link("agents", "Agents", "◯", `/dashboard/${slugEnc}/agents`)}
@@ -2851,5 +2934,534 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
     returnPath: `/dashboard/${slugEnc}/settings`,
     headerActions: renderAiPauseToggle(d.brokerageSlug, d.aiPaused),
     toast: ok,
+  });
+}
+
+// ============================================================================
+// Off-plan projects — list + create/edit/delete + brochure PDF upload
+// ============================================================================
+
+interface OffPlanListData {
+  brokerageName: string;
+  brokerageSlug: string;
+  aiPaused: boolean;
+  searchQuery: string;
+  filterStatus: string;
+  rows: Array<{
+    id: string;
+    projectName: string;
+    developer: string;
+    area: string;
+    community: string | null;
+    startingPriceAed: number | null;
+    bedroomOptions: string | null;
+    expectedCompletion: string | null;
+    paymentPlanSummary: string | null;
+    brochureUrl: string | null;
+    brochureFilename: string | null;
+    status: string;
+  }>;
+}
+
+interface OffPlanEditRow {
+  id: string;
+  projectName: string;
+  developer: string;
+  area: string;
+  community: string | null;
+  startingPriceAed: number | null;
+  bedroomOptions: string | null;
+  expectedCompletion: string | null;
+  paymentPlanSummary: string | null;
+  brochureUrl: string | null;
+  brochureFilename: string | null;
+  status: string;
+  notes: string | null;
+}
+
+async function loadOffPlanList(
+  db: Database,
+  slug: string,
+  searchQuery = "",
+  filterStatus = "",
+): Promise<OffPlanListData | null> {
+  const brok = (await db.execute<{ id: string; name: string; ai_paused: boolean }>(
+    sql`SELECT id, name, ai_paused FROM brokerages WHERE slug = ${slug} LIMIT 1`,
+  )) as unknown as Array<{ id: string; name: string; ai_paused: boolean }>;
+  if (!brok[0]) return null;
+  const rows = (await db.execute(
+    sql`
+      SELECT id, project_name, developer, area, community,
+             starting_price_aed::text AS starting_price_aed,
+             bedroom_options, expected_completion::text AS expected_completion,
+             payment_plan_summary, brochure_url, brochure_filename, status
+      FROM off_plan_projects
+      WHERE brokerage_id = ${brok[0].id}
+        AND (${searchQuery} = ''
+             OR project_name ILIKE ${`%${searchQuery}%`}
+             OR developer ILIKE ${`%${searchQuery}%`}
+             OR area ILIKE ${`%${searchQuery}%`})
+        AND (${filterStatus} = '' OR status = ${filterStatus})
+      ORDER BY status ASC, starting_price_aed ASC NULLS LAST, project_name ASC
+    `,
+  )) as unknown as Array<Record<string, unknown>>;
+  return {
+    brokerageName: String(brok[0].name),
+    brokerageSlug: slug,
+    aiPaused: Boolean(brok[0].ai_paused),
+    searchQuery,
+    filterStatus,
+    rows: rows.map((r) => ({
+      id: String(r.id),
+      projectName: String(r.project_name),
+      developer: String(r.developer),
+      area: String(r.area),
+      community: (r.community as string | null) ?? null,
+      startingPriceAed: r.starting_price_aed != null ? Number(r.starting_price_aed) : null,
+      bedroomOptions: (r.bedroom_options as string | null) ?? null,
+      expectedCompletion: (r.expected_completion as string | null) ?? null,
+      paymentPlanSummary: (r.payment_plan_summary as string | null) ?? null,
+      brochureUrl: (r.brochure_url as string | null) ?? null,
+      brochureFilename: (r.brochure_filename as string | null) ?? null,
+      status: String(r.status),
+    })),
+  };
+}
+
+async function loadOffPlanForEdit(
+  db: Database,
+  brokerageId: string,
+  projectId: string,
+): Promise<OffPlanEditRow | null> {
+  const rows = (await db.execute(
+    sql`SELECT id, project_name, developer, area, community,
+               starting_price_aed::text AS starting_price_aed,
+               bedroom_options, expected_completion::text AS expected_completion,
+               payment_plan_summary, brochure_url, brochure_filename, status, notes
+        FROM off_plan_projects
+        WHERE id = ${projectId}::uuid AND brokerage_id = ${brokerageId}::uuid LIMIT 1`,
+  )) as unknown as Array<Record<string, unknown>>;
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: String(r.id),
+    projectName: String(r.project_name),
+    developer: String(r.developer),
+    area: String(r.area),
+    community: (r.community as string | null) ?? null,
+    startingPriceAed: r.starting_price_aed != null ? Number(r.starting_price_aed) : null,
+    bedroomOptions: (r.bedroom_options as string | null) ?? null,
+    expectedCompletion: (r.expected_completion as string | null) ?? null,
+    paymentPlanSummary: (r.payment_plan_summary as string | null) ?? null,
+    brochureUrl: (r.brochure_url as string | null) ?? null,
+    brochureFilename: (r.brochure_filename as string | null) ?? null,
+    status: String(r.status),
+    notes: (r.notes as string | null) ?? null,
+  };
+}
+
+/**
+ * Upload a PDF to the Supabase Storage `off_plan_brochures` bucket and
+ * return the public URL + the original filename. Uses the service-role
+ * key (bypasses RLS). The object path is deterministic per
+ * brokerage+project so re-uploads overwrite cleanly.
+ */
+async function uploadBrochureToStorage(
+  file: File,
+  brokerageId: string,
+  projectId: string,
+): Promise<{ url: string; filename: string } | { error: string }> {
+  if (file.size === 0) return { error: "Brochure file is empty." };
+  if (file.size > 16 * 1024 * 1024) return { error: "Brochure must be 16MB or smaller." };
+  if (file.type && file.type !== "application/pdf") {
+    return { error: "Brochure must be a PDF." };
+  }
+  const env = getEnv();
+  const objectPath = `${brokerageId}/${projectId}.pdf`;
+  const url = `${env.SUPABASE_URL}/storage/v1/object/off_plan_brochures/${objectPath}`;
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+      "Content-Type": "application/pdf",
+      // upsert=true so re-uploading the same project replaces the prior PDF
+      "x-upsert": "true",
+    },
+    body: await file.arrayBuffer(),
+  });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => "");
+    return { error: `Brochure upload failed (${resp.status}): ${body.slice(0, 200)}` };
+  }
+  return {
+    url: `${env.SUPABASE_URL}/storage/v1/object/public/off_plan_brochures/${objectPath}`,
+    filename: file.name || `${projectId}.pdf`,
+  };
+}
+
+async function createOffPlan(
+  db: Database,
+  brokerageId: string,
+  form: FormData,
+): Promise<{ id: string } | { error: string }> {
+  const projectName = String(form.get("project_name") ?? "").trim();
+  const developer = String(form.get("developer") ?? "").trim();
+  const area = String(form.get("area") ?? "").trim();
+  const community = String(form.get("community") ?? "").trim() || null;
+  const priceRaw = String(form.get("starting_price_aed") ?? "").trim();
+  const bedroomOptions = String(form.get("bedroom_options") ?? "").trim() || null;
+  const expectedCompletion = String(form.get("expected_completion") ?? "").trim() || null;
+  const paymentPlanSummary = String(form.get("payment_plan_summary") ?? "").trim() || null;
+  const notes = String(form.get("notes") ?? "").trim() || null;
+  const status = String(form.get("status") ?? "active").trim();
+
+  if (!projectName || !developer || !area) {
+    return { error: "Project name, developer, and area are required." };
+  }
+  if (!["active", "launching_soon", "sold_out", "paused"].includes(status)) {
+    return { error: "Invalid status." };
+  }
+  const startingPrice = priceRaw ? Number(priceRaw.replace(/[, ]/g, "")) : null;
+  if (priceRaw && (!Number.isFinite(startingPrice) || (startingPrice ?? 0) <= 0)) {
+    return { error: "Starting price must be a positive number or blank." };
+  }
+  if (expectedCompletion && !/^\d{4}-\d{2}-\d{2}$/.test(expectedCompletion)) {
+    return { error: "Expected completion must be YYYY-MM-DD or blank." };
+  }
+
+  // Insert without brochure first, get the new id, then upload PDF (if any)
+  // using the id as the object path. Two steps so the object path is stable
+  // across edits — same project = same PDF path.
+  let newId: string;
+  try {
+    const result = (await db.execute<{ id: string }>(
+      sql`INSERT INTO off_plan_projects
+            (brokerage_id, project_name, developer, area, community,
+             starting_price_aed, bedroom_options, expected_completion,
+             payment_plan_summary, notes, status)
+          VALUES (${brokerageId}::uuid, ${projectName}, ${developer}, ${area}, ${community},
+                  ${startingPrice}, ${bedroomOptions},
+                  ${expectedCompletion ? sql`${expectedCompletion}::date` : null},
+                  ${paymentPlanSummary}, ${notes}, ${status})
+          RETURNING id::text AS id`,
+    )) as unknown as Array<{ id: string }>;
+    newId = String(result[0]?.id ?? "");
+    if (!newId) return { error: "Failed to create project (no id returned)." };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+
+  const brochureFile = form.get("brochure");
+  if (brochureFile instanceof File && brochureFile.size > 0) {
+    const up = await uploadBrochureToStorage(brochureFile, brokerageId, newId);
+    if ("error" in up) {
+      // Project row created but PDF failed — surface the error but keep the
+      // row so the admin can retry the upload via the edit form.
+      return { error: `${up.error} (Project was created without a brochure; edit it to retry.)` };
+    }
+    await db.execute(
+      sql`UPDATE off_plan_projects
+          SET brochure_url = ${up.url}, brochure_filename = ${up.filename}, updated_at = now()
+          WHERE id = ${newId}::uuid`,
+    );
+  }
+  return { id: newId };
+}
+
+async function updateOffPlan(
+  db: Database,
+  brokerageId: string,
+  projectId: string,
+  form: FormData,
+): Promise<string | null> {
+  const projectName = String(form.get("project_name") ?? "").trim();
+  const developer = String(form.get("developer") ?? "").trim();
+  const area = String(form.get("area") ?? "").trim();
+  const community = String(form.get("community") ?? "").trim() || null;
+  const priceRaw = String(form.get("starting_price_aed") ?? "").trim();
+  const bedroomOptions = String(form.get("bedroom_options") ?? "").trim() || null;
+  const expectedCompletion = String(form.get("expected_completion") ?? "").trim() || null;
+  const paymentPlanSummary = String(form.get("payment_plan_summary") ?? "").trim() || null;
+  const notes = String(form.get("notes") ?? "").trim() || null;
+  const status = String(form.get("status") ?? "active").trim();
+
+  if (!projectName || !developer || !area) {
+    return "Project name, developer, and area are required.";
+  }
+  if (!["active", "launching_soon", "sold_out", "paused"].includes(status)) {
+    return "Invalid status.";
+  }
+  const startingPrice = priceRaw ? Number(priceRaw.replace(/[, ]/g, "")) : null;
+  if (priceRaw && (!Number.isFinite(startingPrice) || (startingPrice ?? 0) <= 0)) {
+    return "Starting price must be a positive number or blank.";
+  }
+  if (expectedCompletion && !/^\d{4}-\d{2}-\d{2}$/.test(expectedCompletion)) {
+    return "Expected completion must be YYYY-MM-DD or blank.";
+  }
+
+  // Optional brochure replacement — only upload if a non-empty file was sent.
+  let newBrochureUrl: string | null = null;
+  let newBrochureFilename: string | null = null;
+  const brochureFile = form.get("brochure");
+  if (brochureFile instanceof File && brochureFile.size > 0) {
+    const up = await uploadBrochureToStorage(brochureFile, brokerageId, projectId);
+    if ("error" in up) return up.error;
+    newBrochureUrl = up.url;
+    newBrochureFilename = up.filename;
+  }
+
+  try {
+    await db.execute(
+      sql`UPDATE off_plan_projects
+          SET project_name = ${projectName},
+              developer = ${developer},
+              area = ${area},
+              community = ${community},
+              starting_price_aed = ${startingPrice},
+              bedroom_options = ${bedroomOptions},
+              expected_completion = ${expectedCompletion ? sql`${expectedCompletion}::date` : null},
+              payment_plan_summary = ${paymentPlanSummary},
+              notes = ${notes},
+              status = ${status},
+              brochure_url = COALESCE(${newBrochureUrl}, brochure_url),
+              brochure_filename = COALESCE(${newBrochureFilename}, brochure_filename),
+              updated_at = now()
+          WHERE id = ${projectId}::uuid AND brokerage_id = ${brokerageId}::uuid`,
+    );
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function deleteOffPlan(
+  db: Database,
+  brokerageId: string,
+  projectId: string,
+): Promise<void> {
+  // Best-effort PDF cleanup — keep the row delete the source of truth, log
+  // (but don't fail) on storage errors. The stable object path means a
+  // re-created project would just overwrite this anyway.
+  const env = getEnv();
+  const objectPath = `${brokerageId}/${projectId}.pdf`;
+  fetch(`${env.SUPABASE_URL}/storage/v1/object/off_plan_brochures/${objectPath}`, {
+    method: "DELETE",
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+    },
+  }).catch(() => undefined);
+  await db.execute(
+    sql`DELETE FROM off_plan_projects
+        WHERE id = ${projectId}::uuid AND brokerage_id = ${brokerageId}::uuid`,
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Off-plan list page
+// ----------------------------------------------------------------------------
+function offPlanListHtml(
+  d: OffPlanListData,
+  devMode: boolean,
+  ok: string | null,
+  role: Role = "admin",
+): string {
+  const slugEnc = encodeURIComponent(d.brokerageSlug);
+  const statusHref = (s: string) => {
+    const p = new URLSearchParams();
+    if (s) p.set("status", s);
+    if (d.searchQuery) p.set("q", d.searchQuery);
+    const qs = p.toString();
+    return `/dashboard/${slugEnc}/off-plan${qs ? `?${qs}` : ""}`;
+  };
+  const tab = (key: string, label: string) =>
+    `<a class="${d.filterStatus === key ? "active" : ""}" href="${statusHref(key)}">${label}</a>`;
+  const statusTabs = `<div class="filter-tabs">
+    ${tab("", "All")}
+    ${tab("active", "Active")}
+    ${tab("launching_soon", "Launching soon")}
+    ${tab("sold_out", "Sold out")}
+    ${tab("paused", "Paused")}
+  </div>`;
+  const searchBar = `<div class="section-head" style="margin-top: 0;">
+    <div></div>
+    <form method="GET" action="/dashboard/${slugEnc}/off-plan" class="search-form">
+      ${d.filterStatus ? `<input type="hidden" name="status" value="${escapeHtml(d.filterStatus)}">` : ""}
+      <input type="search" name="q" value="${escapeHtml(d.searchQuery)}" placeholder="Search by project, developer, area…" autocomplete="off">
+      ${d.searchQuery ? `<a class="search-clear" href="${statusHref(d.filterStatus)}">Clear</a>` : ""}
+    </form>
+  </div>
+  ${statusTabs}`;
+  const empty = d.searchQuery
+    ? `<div class="empty-state">
+        <div class="empty-state-glyph">▭</div>
+        <div class="empty-state-title">No off-plan projects match "${escapeHtml(d.searchQuery)}"</div>
+        <div class="empty-state-sub">Try a different search, or <a href="/dashboard/${slugEnc}/off-plan">clear the filter</a>.</div>
+      </div>`
+    : `<div class="empty-state">
+        <div class="empty-state-glyph">▭</div>
+        <div class="empty-state-title">No off-plan projects yet</div>
+        <div class="empty-state-sub">Add a project + upload its brochure PDF so the bot can send it to off-plan leads.</div>
+      </div>`;
+  const body = d.rows.length === 0
+    ? searchBar + empty
+    : searchBar + `<div class="card" style="padding: 0;">
+        <table>
+          <thead><tr>
+            <th style="padding-left: 1rem;">Project</th>
+            <th>Area</th>
+            <th>From</th>
+            <th>Handover</th>
+            <th>Brochure</th>
+            <th>Status</th>
+            <th style="padding-right: 1rem;"></th>
+          </tr></thead>
+          <tbody>
+            ${d.rows
+              .map(
+                (p) => `<tr>
+                <td style="padding-left: 1rem;">
+                  <div style="font-weight: 600;">${escapeHtml(p.projectName)}</div>
+                  <div style="color: var(--muted); font-size: 0.75rem;">${escapeHtml(p.developer)}${p.bedroomOptions ? ` · ${escapeHtml(p.bedroomOptions)}` : ""}</div>
+                </td>
+                <td>${escapeHtml(p.area)}${p.community ? `<div style="color: var(--muted); font-size: 0.75rem;">${escapeHtml(p.community)}</div>` : ""}</td>
+                <td>${p.startingPriceAed != null ? `AED ${p.startingPriceAed.toLocaleString()}` : "—"}</td>
+                <td>${p.expectedCompletion ? escapeHtml(p.expectedCompletion) : "—"}</td>
+                <td>${p.brochureUrl ? `<a href="${escapeHtml(p.brochureUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--brand); text-decoration: none; font-size: 0.875rem;">📎 ${escapeHtml(p.brochureFilename ?? "PDF")}</a>` : `<span style="color: var(--muted); font-size: 0.8125rem;">no PDF</span>`}</td>
+                <td><span class="pill ${p.status === "active" ? "pill-sale" : ""}">${escapeHtml(p.status.replace(/_/g, " "))}</span></td>
+                <td style="padding-right: 1rem; text-align: right;">${
+                  role === "admin"
+                    ? `<a class="table-edit-link" href="/dashboard/${slugEnc}/off-plan/${encodeURIComponent(p.id)}/edit">Edit</a>`
+                    : ""
+                }</td>
+              </tr>`,
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>`;
+  const headerActions = role === "admin"
+    ? `<a class="btn-primary" href="/dashboard/${slugEnc}/off-plan/new">+ Add off-plan project</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
+    : "";
+  return opPageShell({
+    brokerageName: d.brokerageName,
+    slug: d.brokerageSlug,
+    active: "off-plan",
+    title: `Off-plan projects (${d.rows.length})`,
+    crumb: "Inventory",
+    body,
+    aiPaused: d.aiPaused,
+    devMode,
+    returnPath: `/dashboard/${slugEnc}/off-plan`,
+    headerActions,
+    toast: ok,
+    role,
+  });
+}
+
+// ----------------------------------------------------------------------------
+// Off-plan create/edit form (multipart for the brochure PDF)
+// ----------------------------------------------------------------------------
+function offPlanFormHtml(
+  brok: BrokerageHeader,
+  devMode: boolean,
+  error: string | null,
+  edit: OffPlanEditRow | null,
+): string {
+  const slugEnc = encodeURIComponent(brok.slug);
+  const isEdit = edit !== null;
+  const action = isEdit ? `/dashboard/${slugEnc}/off-plan/${edit.id}` : `/dashboard/${slugEnc}/off-plan`;
+  const sel = (val: string, target: string | undefined) => (target === val ? "selected" : "");
+  const statusDefault = edit?.status ?? "active";
+  const body = `
+${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
+<form method="POST" action="${action}" class="card" enctype="multipart/form-data">
+  <div class="form-grid">
+    <div class="field full">
+      <label>Project name *</label>
+      <input type="text" name="project_name" required placeholder="e.g. Marina Shores by Emaar" value="${escapeHtml(edit?.projectName ?? "")}">
+    </div>
+    <div class="field">
+      <label>Developer *</label>
+      <input type="text" name="developer" required placeholder="e.g. Emaar" value="${escapeHtml(edit?.developer ?? "")}">
+    </div>
+    <div class="field">
+      <label>Area *</label>
+      <input type="text" name="area" required placeholder="e.g. Dubai Marina" value="${escapeHtml(edit?.area ?? "")}">
+      <div class="hint">Match how leads typically refer to it</div>
+    </div>
+    <div class="field">
+      <label>Community</label>
+      <input type="text" name="community" placeholder="e.g. Marina Promenade" value="${escapeHtml(edit?.community ?? "")}">
+    </div>
+    <div class="field">
+      <label>Starting price (AED)</label>
+      <input type="text" name="starting_price_aed" placeholder="1700000" value="${edit?.startingPriceAed ?? ""}">
+      <div class="hint">Cheapest unit's price; used by budget matching</div>
+    </div>
+    <div class="field">
+      <label>Bedroom options</label>
+      <input type="text" name="bedroom_options" placeholder="1BR/2BR/3BR" value="${escapeHtml(edit?.bedroomOptions ?? "")}">
+      <div class="hint">Free text — shows in the WhatsApp caption</div>
+    </div>
+    <div class="field">
+      <label>Expected completion</label>
+      <input type="date" name="expected_completion" value="${escapeHtml(edit?.expectedCompletion ?? "")}">
+      <div class="hint">YYYY-MM-DD (anywhere in the handover month)</div>
+    </div>
+    <div class="field">
+      <label>Status</label>
+      <select name="status">
+        <option value="active" ${sel("active", statusDefault)}>Active</option>
+        <option value="launching_soon" ${sel("launching_soon", statusDefault)}>Launching soon</option>
+        <option value="sold_out" ${sel("sold_out", statusDefault)}>Sold out</option>
+        <option value="paused" ${sel("paused", statusDefault)}>Paused</option>
+      </select>
+    </div>
+    <div class="field full">
+      <label>Payment plan summary</label>
+      <input type="text" name="payment_plan_summary" placeholder="e.g. 80/20 plan — 20% on booking, 60% during construction, 20% on handover" value="${escapeHtml(edit?.paymentPlanSummary ?? "")}">
+      <div class="hint">Shows in the WhatsApp caption above the brochure</div>
+    </div>
+    <div class="field full">
+      <label>Brochure PDF</label>
+      <input type="file" name="brochure" accept="application/pdf">
+      <div class="hint">
+        ${edit?.brochureUrl
+          ? `Current: <a href="${escapeHtml(edit.brochureUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--brand);">📎 ${escapeHtml(edit.brochureFilename ?? "brochure.pdf")}</a> — uploading a new file replaces it.`
+          : "PDF up to 16MB. The bot sends this file to leads matching this project's criteria."}
+      </div>
+    </div>
+    <div class="field full">
+      <label>Internal notes</label>
+      <textarea name="notes" placeholder="Anything the team should know — e.g. agent contacts at the developer, launch dates...">${escapeHtml(edit?.notes ?? "")}</textarea>
+      <div class="hint">Operator-only; never shown to the lead.</div>
+    </div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn-primary">${isEdit ? "Save changes" : "Create off-plan project"}</button>
+    <a href="/dashboard/${slugEnc}/off-plan" class="btn-secondary">Cancel</a>
+    ${isEdit
+      ? `<form method="POST" action="/dashboard/${slugEnc}/off-plan/${edit.id}/delete" style="display: inline; margin-left: auto;" onsubmit="return confirm('Delete &quot;${escapeHtml(edit.projectName).replace(/'/g, "&#39;")}&quot;? This removes the project + its PDF. Cannot be undone.');">
+          <button type="submit" class="btn-secondary" style="color: var(--red); border-color: var(--red);">Delete</button>
+        </form>`
+      : ""}
+  </div>
+</form>`;
+  return opPageShell({
+    brokerageName: brok.name,
+    slug: brok.slug,
+    active: "off-plan",
+    title: isEdit ? "Edit off-plan project" : "Add off-plan project",
+    crumb: isEdit ? `Inventory · Off-plan · Edit · ${edit.projectName}` : "Inventory · Off-plan · New",
+    body,
+    aiPaused: brok.aiPaused,
+    devMode,
+    returnPath: isEdit
+      ? `/dashboard/${slugEnc}/off-plan/${edit.id}/edit`
+      : `/dashboard/${slugEnc}/off-plan/new`,
+    headerActions: renderAiPauseToggle(brok.slug, brok.aiPaused),
+    toast: null,
   });
 }
