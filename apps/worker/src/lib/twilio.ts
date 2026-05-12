@@ -48,6 +48,21 @@ export type SendContent =
        * listId when the user taps it.
        */
       actions?: Array<{ id: string; title: string; description?: string }>;
+    }
+  | {
+      /**
+       * Outbound text + media attachment (PDF brochures, images, etc.).
+       * Twilio fetches mediaUrl at send time and forwards to WhatsApp.
+       * The URL must be publicly accessible HTTPS and return the file
+       * directly (no auth). Recommended <16MB for reliability; WhatsApp's
+       * hard cap is 100MB. The body text shows as caption above the
+       * attachment.
+       */
+      kind: "media";
+      body: string;
+      mediaUrl: string;
+      /** Optional filename shown in WhatsApp UI + stored for /chat render. */
+      mediaFilename?: string;
     };
 
 export interface TwoPhaseSendArgs {

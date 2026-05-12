@@ -419,6 +419,53 @@ export const messages = pgTable(
   ],
 );
 
+// ============ OFF-PLAN PROJECTS ============
+
+/**
+ * Off-plan / pre-launch project inventory. Distinct from `listings`,
+ * which holds ready-to-handover units. Off-plan leads go through a
+ * separate qualification flow (area + budget + completion window —
+ * no "when can you move in?" since handover is months/years out) and
+ * the bot sends developer brochure PDFs via Twilio media messages.
+ *
+ * brochure_url must be a publicly accessible HTTPS URL returning the
+ * PDF directly (no auth). Supabase Storage / developer sites both work.
+ */
+export const offPlanProjects = pgTable(
+  "off_plan_projects",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    projectName: text("project_name").notNull(),
+    developer: text("developer").notNull(),
+    area: text("area").notNull(),
+    community: text("community"),
+    startingPriceAed: numeric("starting_price_aed"),
+    bedroomOptions: text("bedroom_options"),
+    expectedCompletion: date("expected_completion"),
+    paymentPlanSummary: text("payment_plan_summary"),
+    brochureUrl: text("brochure_url"),
+    brochureFilename: text("brochure_filename"),
+    status: text("status", {
+      enum: ["active", "launching_soon", "sold_out", "paused"],
+    }).notNull().default("active"),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`now()`),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`now()`),
+  },
+  (t) => [
+    index("off_plan_projects_brokerage_idx").on(t.brokerageId),
+    index("off_plan_projects_area_idx").on(t.brokerageId, t.area, t.status),
+    index("off_plan_projects_budget_idx").on(t.brokerageId, t.startingPriceAed, t.status),
+    check(
+      "off_plan_projects_status_check",
+      sql`${t.status} IN ('active','launching_soon','sold_out','paused')`,
+    ),
+  ],
+);
+
 // ============ VIEWINGS ============
 
 export const viewings = pgTable(
