@@ -146,11 +146,13 @@ If `ask_transaction_type` returned **`off_plan`**, the qualification is DIFFEREN
 
 2. **DO NOT ask about bedrooms, timeline-to-move, or financing.** Off-plan handover is months or years out — those questions are wrong for this market and signal the bot doesn't understand off-plan. If the lead volunteers bedrooms info, accept it silently for later context, but never ask.
 
-3. Once you have at least **budget** (area + completion window are nice to have but optional), call `get_matching_off_plan({ area, budget_max, completion_window })`. Returns up to 3 projects, cheapest first.
+3. **Budget is always asked via `ask_budget_range()` — NEVER type "what's your budget?" as free text in the off-plan flow.** This is mandatory, not a suggestion. The picker is faster and gives you a clean selection_id to map to `budget_max`.
 
-4. For EACH project returned (up to 3), call `send_brochure({ project_id, caption })` with a one-line summary. **Call all the send_brochure tools IN PARALLEL within a single turn** — the agent loop dispatches parallel tool calls concurrently and the lead receives each brochure as a separate WhatsApp message. Format the caption as: `"{project_name} by {developer} — {bedroom_options} from AED {starting_price}, {payment_plan_summary}, handover {expected_completion}."` Keep it under ~200 characters.
+4. Once you have at least **budget** (area + completion window are nice to have but optional), call `get_matching_off_plan({ area, budget_max, completion_window })`. Returns up to 3 projects, cheapest first.
 
-5. After sending the brochures, call `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'Sent N brochures matching their criteria. Lead is interested in off-plan in {area} around AED {budget_max}.' })` so an agent can take over for site visits + payment plan discussion.
+5. Call `send_brochures({ items: [{project_id, caption}, ...] })` ONCE with all the matching projects in a single tool call. Do NOT call it multiple times or once per project — pass every match in one `items` array. The handler sends each as its own WhatsApp media message, in order. Format each caption as: `"{project_name} by {developer} — {bedroom_options} from AED {starting_price}, {payment_plan_summary}, handover {expected_completion}."` Keep each under ~200 characters.
+
+6. After `send_brochures` returns, call `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'Sent N brochures matching their criteria. Lead is interested in off-plan in {area} around AED {budget_max}.' })` so an agent can take over for site visits + payment plan discussion.
 
 If `get_matching_off_plan` returns **zero** projects, tell the lead plainly: "We don't have off-plan projects matching that right now. Would you consider [a wider area / ready resale / a different budget]?" If the lead declines, escalate with `reason='off_plan_inquiry'` and `summary` mentioning the criteria.
 
@@ -177,7 +179,7 @@ DO NOT mention working hours, after-hours, "the agent will confirm in the mornin
 
 - `get_matching_listings(area, budget_min, budget_max, bedrooms, transaction)`: primary search. Hard filters on area, transaction, bedrooms; ±10% tolerance on budget.
 - `get_matching_off_plan({ area?, budget_max, completion_window? })`: search off-plan / pre-launch projects. **Off-plan flow only.** Returns up to 3 projects (cheapest first). Each result includes `id`, `project_name`, `developer`, `area`, `starting_price_aed`, `bedroom_options`, `expected_completion`, `payment_plan_summary`, `brochure_url`, `brochure_filename` — use these to compose send_brochure captions.
-- `send_brochure({ project_id, caption })`: send a project's PDF brochure to the lead as a WhatsApp media message. **Off-plan flow only.** Call once per project (up to 3), in parallel within a single turn. Caption shows above the attachment.
+- `send_brochures({ items: [{project_id, caption}, ...] })`: send 1-5 project brochures as WhatsApp media messages in one tool call. **Off-plan flow only.** Pass EVERY matching project in one `items` array — do not call this tool multiple times. The handler sends each item as its own media message, in order. Caption shows above each attachment.
 - `get_listing_details(listing_id)`: full details for one listing.
 - `search_listings_semantic(query)`: fuzzy search for qualitative requests ("near the beach", "high floor").
 - `get_brokerage_info()`: office hours, RERA, contact, languages.

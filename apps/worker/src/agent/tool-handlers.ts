@@ -201,33 +201,15 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     return { projects };
   },
 
-  send_brochure: async (input, ctx) => {
-    const { project_id, caption } = input as { project_id?: string; caption?: string };
-    if (!project_id || !caption) {
-      return { error: "project_id_and_caption_required" };
+  send_brochures: async (input, ctx) => {
+    const { items } = input as {
+      items?: Array<{ project_id?: string; caption?: string }>;
+    };
+    if (!Array.isArray(items) || items.length === 0) {
+      return { error: "items_required" };
     }
-    // Trim caption to a sane length — WhatsApp accepts ~1024 chars in the
-    // body but the brochure attachment plus a long wall of text reads badly.
-    const trimmedCaption = caption.length > 600 ? `${caption.slice(0, 597)}...` : caption;
 
-    const rows = await ctx.db
-      .select({
-        id: offPlanProjects.id,
-        projectName: offPlanProjects.projectName,
-        brochureUrl: offPlanProjects.brochureUrl,
-        brochureFilename: offPlanProjects.brochureFilename,
-      })
-      .from(offPlanProjects)
-      .where(
-        sql`${offPlanProjects.id} = ${project_id} AND ${offPlanProjects.brokerageId} = ${ctx.agentContext.brokerageId}`,
-      )
-      .limit(1);
-
-    const project = rows[0];
-    if (!project) return { error: "project_not_found" };
-    if (!project.brochureUrl) return { error: "brochure_url_missing" };
-
-    // Look up the lead's phone — same pattern as sendPickerTemplate.
+    // Look up the lead's phone once — used for all sends in this batch.
     const leadRow = await ctx.db
       .select({ phone: leads.phone })
       .from(leads)
@@ -236,27 +218,79 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     const phone = leadRow[0]?.phone;
     if (!phone) return { error: "lead_phone_missing" };
 
-    const sendResult = await sendWhatsAppTwoPhase(ctx.db, {
-      conversationId: ctx.agentContext.conversationId,
-      toPhone: phone,
-      content: {
-        kind: "media",
-        body: trimmedCaption,
-        mediaUrl: project.brochureUrl,
-        mediaFilename: project.brochureFilename ?? `${project.projectName}.pdf`,
-      },
-      agentActionJson: {
-        tool: "send_brochure",
-        off_plan_project_id: project.id,
-        project_name: project.projectName,
-      },
-    });
+    const sent: Array<{ project_id: string; project_name: string; message_id: string }> = [];
+    const failed: Array<{ project_id: string; reason: string }> = [];
+    let lastMessageId = "";
 
-    // _finalized ends the agent loop turn — the AI may call send_brochure
-    // 1-3 times in sequence, but each invocation is its own outbound. The
-    // lead sees each brochure as a separate WhatsApp message, which is the
-    // right UX (one PDF per message, easy to digest).
-    return { _finalized: true, _messageId: sendResult.messageId, sent: true };
+    for (const item of items) {
+      const projectId = item.project_id;
+      const caption = item.caption;
+      if (!projectId || !caption) {
+        failed.push({ project_id: projectId ?? "unknown", reason: "project_id_or_caption_missing" });
+        continue;
+      }
+      const trimmedCaption = caption.length > 600 ? `${caption.slice(0, 597)}...` : caption;
+
+      const projectRows = await ctx.db
+        .select({
+          id: offPlanProjects.id,
+          projectName: offPlanProjects.projectName,
+          brochureUrl: offPlanProjects.brochureUrl,
+          brochureFilename: offPlanProjects.brochureFilename,
+        })
+        .from(offPlanProjects)
+        .where(
+          sql`${offPlanProjects.id} = ${projectId} AND ${offPlanProjects.brokerageId} = ${ctx.agentContext.brokerageId}`,
+        )
+        .limit(1);
+      const project = projectRows[0];
+      if (!project) {
+        failed.push({ project_id: projectId, reason: "project_not_found" });
+        continue;
+      }
+      if (!project.brochureUrl) {
+        failed.push({ project_id: projectId, reason: "brochure_url_missing" });
+        continue;
+      }
+
+      // Sends are sequential so the lead receives brochures in the order
+      // the AI listed them. Parallel sends would race and arrive in random
+      // order, which reads worse for a sales conversation.
+      const sendResult = await sendWhatsAppTwoPhase(ctx.db, {
+        conversationId: ctx.agentContext.conversationId,
+        toPhone: phone,
+        content: {
+          kind: "media",
+          body: trimmedCaption,
+          mediaUrl: project.brochureUrl,
+          mediaFilename: project.brochureFilename ?? `${project.projectName}.pdf`,
+        },
+        agentActionJson: {
+          tool: "send_brochures",
+          off_plan_project_id: project.id,
+          project_name: project.projectName,
+        },
+      });
+      sent.push({
+        project_id: project.id,
+        project_name: project.projectName,
+        message_id: sendResult.messageId,
+      });
+      lastMessageId = sendResult.messageId;
+    }
+
+    // _finalized ends the agent loop turn after the full batch has been
+    // sent. The lead sees the brochures as a sequence of WhatsApp messages;
+    // the AI then waits for the next inbound (typically the lead asking
+    // about one of the projects).
+    return {
+      _finalized: true,
+      _messageId: lastMessageId,
+      sent_count: sent.length,
+      failed_count: failed.length,
+      sent,
+      failed,
+    };
   },
 
   get_brokerage_info: async (_input, ctx) => {

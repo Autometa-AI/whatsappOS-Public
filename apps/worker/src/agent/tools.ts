@@ -141,24 +141,37 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
     },
   },
   {
-    name: "send_brochure",
+    name: "send_brochures",
     description:
-      "Send the project's PDF brochure to the lead as a WhatsApp media message. Use AFTER get_matching_off_plan returns matches — call this ONCE PER PROJECT (up to 3 calls). The caption text shows above the attachment in WhatsApp. Each call ends your turn — that's intentional; the agent loop runs again on each brochure so the lead sees them as separate messages. After the LAST brochure, send a short text follow-up and then call escalate_to_human with reason='off_plan_inquiry' so a human takes over for site visits + payment plans.",
+      "Send the PDF brochures for ALL matching off-plan projects to the lead in ONE tool call. Pass an array of {project_id, caption} pairs — typically 1-3 items from a prior get_matching_off_plan result. Each item becomes its own WhatsApp media message; the lead receives them as a sequence of attachments. Call this ONCE per off-plan flow (not once per project). After this returns, send a short text follow-up and then escalate_to_human with reason='off_plan_inquiry' so a human takes over for site visits + payment plans.",
     input_schema: {
       type: "object",
       properties: {
-        project_id: {
-          type: "string",
+        items: {
+          type: "array",
           description:
-            "The UUID of the off-plan project. Use the EXACT `id` field from a prior get_matching_off_plan result. NEVER invent.",
-        },
-        caption: {
-          type: "string",
-          description:
-            "Short text (max ~200 chars) shown above the PDF, e.g. 'Marina Shores by Emaar — 1BR/2BR/3BR from AED 1.7M, 80/20 payment plan, handover 2027.'",
+            "1-3 brochures to send, in order. Each item is one outbound WhatsApp media message.",
+          minItems: 1,
+          maxItems: 5,
+          items: {
+            type: "object",
+            properties: {
+              project_id: {
+                type: "string",
+                description:
+                  "UUID of the off-plan project. Use the EXACT `id` from a prior get_matching_off_plan result. NEVER invent.",
+              },
+              caption: {
+                type: "string",
+                description:
+                  "Short text (max ~200 chars) shown above this PDF in WhatsApp, e.g. 'Marina Shores by Emaar — 1BR/2BR/3BR from AED 1.7M, 80/20 payment plan, handover 2027.'",
+              },
+            },
+            required: ["project_id", "caption"],
+          },
         },
       },
-      required: ["project_id", "caption"],
+      required: ["items"],
     },
   },
   {
