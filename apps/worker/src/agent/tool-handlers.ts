@@ -5,6 +5,7 @@ import {
   followUpQueue,
   leads,
   listings,
+  offPlanProjects,
   sql,
   viewingConfirmations,
   viewings,
@@ -106,6 +107,98 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       )
       .limit(5);
     return { listings: rows.map(({ embedding: _e, ...rest }) => rest) };
+  },
+
+  get_matching_off_plan: async (input, ctx) => {
+    const { area, budget_max, completion_window } = input as {
+      area?: string | null;
+      budget_max?: number | null;
+      completion_window?: "any" | "ready_within_year" | "1_to_3_years" | "3_plus_years";
+    };
+
+    // Build the WHERE clause incrementally. brokerage scope + active status
+    // are always applied. Budget cap is applied with a 10% headroom (matches
+    // the ready-property matching pattern — leads who say "5M" will accept
+    // "5.4M starting price" for the right project).
+    const filters: ReturnType<typeof sql>[] = [
+      sql`${offPlanProjects.brokerageId} = ${ctx.agentContext.brokerageId}`,
+      sql`${offPlanProjects.status} = 'active'`,
+    ];
+
+    if (typeof budget_max === "number" && Number.isFinite(budget_max)) {
+      const ceiling = budget_max * 1.1;
+      filters.push(
+        sql`(${offPlanProjects.startingPriceAed} IS NULL OR ${offPlanProjects.startingPriceAed} <= ${ceiling})`,
+      );
+    }
+
+    if (area && area.trim().length > 0 && area.toLowerCase() !== "anywhere") {
+      const pattern = `%${area.replace(/[%_]/g, "\\$&")}%`;
+      filters.push(
+        sql`(${offPlanProjects.area} ILIKE ${pattern} OR ${offPlanProjects.community} ILIKE ${pattern})`,
+      );
+    }
+
+    // completion_window maps to date ranges off NOW(). Postgres date arithmetic
+    // handles NULL gracefully (NULL compared to anything is NULL → filtered out
+    // unless we add IS NULL OR). Off-plan projects without an expected_completion
+    // are unfiltered when window='any' and excluded otherwise (better to miss
+    // a borderline match than to send the wrong handover timeline).
+    if (completion_window === "ready_within_year") {
+      filters.push(
+        sql`${offPlanProjects.expectedCompletion} IS NOT NULL AND ${offPlanProjects.expectedCompletion} <= (now() + interval '12 months')`,
+      );
+    } else if (completion_window === "1_to_3_years") {
+      filters.push(
+        sql`${offPlanProjects.expectedCompletion} IS NOT NULL
+            AND ${offPlanProjects.expectedCompletion} > (now() + interval '12 months')
+            AND ${offPlanProjects.expectedCompletion} <= (now() + interval '36 months')`,
+      );
+    } else if (completion_window === "3_plus_years") {
+      filters.push(
+        sql`${offPlanProjects.expectedCompletion} IS NOT NULL AND ${offPlanProjects.expectedCompletion} > (now() + interval '36 months')`,
+      );
+    }
+
+    const whereClause = filters.reduce<ReturnType<typeof sql>>(
+      (acc, f, i) => (i === 0 ? f : sql`${acc} AND ${f}`),
+      sql``,
+    );
+
+    const rows = await ctx.db
+      .select({
+        id: offPlanProjects.id,
+        project_name: offPlanProjects.projectName,
+        developer: offPlanProjects.developer,
+        area: offPlanProjects.area,
+        community: offPlanProjects.community,
+        starting_price_aed: offPlanProjects.startingPriceAed,
+        bedroom_options: offPlanProjects.bedroomOptions,
+        expected_completion: offPlanProjects.expectedCompletion,
+        payment_plan_summary: offPlanProjects.paymentPlanSummary,
+        brochure_url: offPlanProjects.brochureUrl,
+        brochure_filename: offPlanProjects.brochureFilename,
+      })
+      .from(offPlanProjects)
+      .where(whereClause)
+      .orderBy(sql`${offPlanProjects.startingPriceAed} ASC NULLS LAST`)
+      .limit(3);
+
+    const projects = rows.map((r) => ({
+      id: String(r.id),
+      project_name: r.project_name,
+      developer: r.developer,
+      area: r.area,
+      community: r.community,
+      starting_price_aed: r.starting_price_aed == null ? null : Number(r.starting_price_aed),
+      bedroom_options: r.bedroom_options,
+      expected_completion: r.expected_completion,
+      payment_plan_summary: r.payment_plan_summary,
+      brochure_url: r.brochure_url,
+      brochure_filename: r.brochure_filename,
+    }));
+
+    return { projects };
   },
 
   get_brokerage_info: async (_input, ctx) => {

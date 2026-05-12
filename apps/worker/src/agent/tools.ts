@@ -114,6 +114,54 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
     },
   },
   {
+    name: "get_matching_off_plan",
+    description:
+      "Search the brokerage's off-plan / pre-launch projects matching the lead's criteria. Returns up to 3 projects (cheapest first within budget). Use this ONLY in the off-plan flow (after ask_transaction_type returned 'off_plan' and you've gathered budget + ideally area + completion_window). Do NOT invent projects — only use what this returns. The result includes brochure_url + brochure_filename which you then pass to send_brochure (one per project).",
+    input_schema: {
+      type: "object",
+      properties: {
+        area: {
+          type: "string",
+          description:
+            "Dubai area the lead is interested in (e.g. 'Dubai Marina', 'Downtown Dubai', 'Palm Jumeirah'). Match the spelling the lead used. Omit or pass null if the lead said 'Anywhere' / 'No preference'.",
+        },
+        budget_max: {
+          type: "number",
+          description:
+            "Maximum starting price the lead will consider, in AED. From ask_budget_range mapping: under_1m→1000000, 1_2m→2000000, 2_3m→3000000, 3_5m→5000000, 5_10m→10000000, 10m_plus→pass null (no ceiling).",
+        },
+        completion_window: {
+          type: "string",
+          enum: ["any", "ready_within_year", "1_to_3_years", "3_plus_years"],
+          description:
+            "When the lead wants the project to hand over. 'any' = no filter. 'ready_within_year' = expected_completion within 12 months. '1_to_3_years' = between 12 and 36 months. '3_plus_years' = more than 36 months out.",
+        },
+      },
+      required: ["budget_max"],
+    },
+  },
+  {
+    name: "send_brochure",
+    description:
+      "Send the project's PDF brochure to the lead as a WhatsApp media message. Use AFTER get_matching_off_plan returns matches — call this ONCE PER PROJECT (up to 3 calls). The caption text shows above the attachment in WhatsApp. Each call ends your turn — that's intentional; the agent loop runs again on each brochure so the lead sees them as separate messages. After the LAST brochure, send a short text follow-up and then call escalate_to_human with reason='off_plan_inquiry' so a human takes over for site visits + payment plans.",
+    input_schema: {
+      type: "object",
+      properties: {
+        project_id: {
+          type: "string",
+          description:
+            "The UUID of the off-plan project. Use the EXACT `id` field from a prior get_matching_off_plan result. NEVER invent.",
+        },
+        caption: {
+          type: "string",
+          description:
+            "Short text (max ~200 chars) shown above the PDF, e.g. 'Marina Shores by Emaar — 1BR/2BR/3BR from AED 1.7M, 80/20 payment plan, handover 2027.'",
+        },
+      },
+      required: ["project_id", "caption"],
+    },
+  },
+  {
     name: "escalate_to_human",
     description:
       "Hand off to a human agent. Call this when (a) the lead asks for a human, (b) the lead is negotiating price, asking about market trends, mortgage, legal, or commission, (c) the lead is frustrated, (d) you don't have the data to answer accurately and would otherwise need to invent. NEVER answer questions you'd have to invent — escalate instead.",
@@ -220,7 +268,7 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
   {
     name: "ask_transaction_type",
     description:
-      "Show the lead a transaction-type picker (3 quick-reply buttons: 'Buy a ready property' / 'Rent a place' / 'Off-plan project'). USE THIS as the FIRST qualification question — instead of typing 'are you looking to buy or rent?' as free text. When the lead taps, their reply arrives with body text like 'Off-plan project' and a marker '(selection_id: off_plan)'. Possible selection_ids: 'buy_ready' (ready-property sale), 'rent', 'off_plan' (pre-launch / under-construction project). For off_plan: acknowledge the inquiry and immediately call escalate_to_human with reason='off_plan_inquiry' so a human can share project brochures — full off-plan flow is not built yet. For buy_ready and rent: continue normal qualification (area, budget, bedrooms, timeline, financing).",
+      "Show the lead a transaction-type picker (3 quick-reply buttons: 'Buy a ready property' / 'Rent a place' / 'Off-plan project'). USE THIS as the FIRST qualification question — instead of typing 'are you looking to buy or rent?' as free text. When the lead taps, their reply arrives with body text like 'Off-plan project' and a marker '(selection_id: off_plan)'. Possible selection_ids: 'buy_ready' (ready-property sale), 'rent', 'off_plan' (pre-launch / under-construction project). For off_plan: run the off-plan flow — gather area + budget (use ask_budget_range) + completion_window, then call get_matching_off_plan, then send_brochure for each match (up to 3), then escalate_to_human with reason='off_plan_inquiry'. Do NOT ask off-plan leads about bedrooms / timeline-to-move / financing — those questions are wrong for projects that hand over months or years out. For buy_ready and rent: continue normal qualification (area, budget, bedrooms, timeline, financing).",
     input_schema: { type: "object", properties: {} },
   },
   {
