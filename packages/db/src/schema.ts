@@ -83,11 +83,22 @@ export const brokerages = pgTable(
     // fire the WhatsApp intro template within ~30s.
     portalInboundSlug: text("portal_inbound_slug"),
     portalAutoMessage: boolean("portal_auto_message").default(true),
+    // Per-brokerage notification channel. Front door for the Slack →
+    // WhatsApp transition (locked decision #8, 2026-05-15). Existing
+    // brokerages stay on 'slack' to preserve current behavior; new
+    // brokerages onboarded after migration 0005 default to 'whatsapp'.
+    notificationChannel: text("notification_channel", {
+      enum: ["slack", "whatsapp", "both", "none"],
+    }).default("whatsapp"),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
   },
   (t) => [
     check("brokerages_default_language_check", sql`${t.defaultLanguage} IN ('en','ar','hi')`),
     check("brokerages_consent_mode_check", sql`${t.consentMode} IN ('always','after_hours','off')`),
+    check(
+      "brokerages_notification_channel_check",
+      sql`${t.notificationChannel} IN ('slack','whatsapp','both','none')`,
+    ),
     check(
       "brokerages_portal_inbound_slug_format_check",
       sql`${t.portalInboundSlug} IS NULL OR ${t.portalInboundSlug} ~ '^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$'`,

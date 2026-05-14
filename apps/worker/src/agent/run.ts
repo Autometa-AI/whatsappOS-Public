@@ -9,8 +9,8 @@ import {
   recordAnthropicCost,
 } from "../lib/cost";
 import { loadAgentContext } from "../lib/db";
+import { notifyLeadEscalation, resolveBrokerageRouting } from "../lib/notifications";
 import { captureEvent } from "../lib/posthog";
-import { postToChannel } from "../lib/slack";
 import { sendWhatsAppTwoPhase } from "../lib/twilio";
 import { handleConsentGate } from "./consent";
 import { normalizeInbound, persistDetectedLanguage } from "./input-normalize";
@@ -355,11 +355,10 @@ The lead has not seen the welcome menu. Open your reply with one short line: ide
       // outputs in the same turn. Sequential was costing 1-3s per extra tool.
       const dispatched = await Promise.all(
         toolUses.map(async (tu) => {
-          const out = await dispatchTool(
-            tu.name,
-            (tu.input ?? {}) as Record<string, unknown>,
-            { db, agentContext: ctx },
-          );
+          const out = await dispatchTool(tu.name, (tu.input ?? {}) as Record<string, unknown>, {
+            db,
+            agentContext: ctx,
+          });
           return { tu, out };
         }),
       );
@@ -615,9 +614,7 @@ interface InteractiveTemplateDescriptor {
   actions: Array<{ id: string; title: string; description?: string }>;
 }
 
-function interactiveSidForTemplate(
-  templateKey: string,
-): InteractiveTemplateDescriptor | null {
+function interactiveSidForTemplate(templateKey: string): InteractiveTemplateDescriptor | null {
   const env = getEnv();
   switch (templateKey) {
     case "welcome_consent_gate":
@@ -667,10 +664,9 @@ async function sendTemplate(
   // sees what was sent (the buttons themselves are presentational).
   const interactive = interactiveSidForTemplate(templateKey);
   if (interactive) {
-    const variables: Record<string, string> | undefined =
-      interactive.sendVariablesFromBrokerage
-        ? await loadBrokerageVariables(db, ctx.brokerageId)
-        : undefined;
+    const variables: Record<string, string> | undefined = interactive.sendVariablesFromBrokerage
+      ? await loadBrokerageVariables(db, ctx.brokerageId)
+      : undefined;
     const result = await sendWhatsAppTwoPhase(db, {
       conversationId: ctx.conversationId,
       toPhone: phone,
@@ -754,12 +750,9 @@ async function postPostCheckEscalationAlert(args: {
 }): Promise<void> {
   const { db, log, ctx, reason, blockedDraft } = args;
   try {
-    const brokRows = (await db.execute<{ slack_leads_channel_id: string | null }>(
-      sql`SELECT slack_leads_channel_id FROM brokerages WHERE id = ${ctx.brokerageId}::uuid LIMIT 1`,
-    )) as unknown as Array<{ slack_leads_channel_id: string | null }>;
-    const channelId = brokRows[0]?.slack_leads_channel_id;
-    if (!channelId) {
-      log.warn("post-check alert: no leads channel configured", {
+    const routing = await resolveBrokerageRouting(db, ctx.brokerageId);
+    if (!routing) {
+      log.warn("post-check alert: brokerage not found", {
         conversation_id: ctx.conversationId,
       });
       return;
@@ -806,8 +799,11 @@ async function postPostCheckEscalationAlert(args: {
     const truncatedDraft =
       blockedDraft.length > 280 ? `${blockedDraft.slice(0, 280)}…` : blockedDraft;
 
-    await postToChannel({
-      channelId,
+    await notifyLeadEscalation({
+      db,
+      log,
+      routing,
+      reason: `post_check:${reason}`,
       text: `Lead needs a human (post-check blocked: ${reason})`,
       blocks: [
         {
@@ -825,7 +821,10 @@ async function postPostCheckEscalationAlert(args: {
           ],
         },
         { type: "section", text: { type: "mrkdwn", text: `*Profile so far*\n${profile}` } },
-        { type: "section", text: { type: "mrkdwn", text: `*Bot draft (blocked)*\n${truncatedDraft}` } },
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `*Bot draft (blocked)*\n${truncatedDraft}` },
+        },
         { type: "divider" },
         {
           type: "section",
@@ -846,10 +845,9 @@ async function postPostCheckEscalationAlert(args: {
           ],
         },
       ],
-      log,
     });
   } catch (err) {
-    log.error("post-check escalation slack alert failed", {
+    log.error("post-check escalation alert failed", {
       conversation_id: ctx.conversationId,
       err: err instanceof Error ? err.message : String(err),
     });

@@ -17,7 +17,13 @@ import {
   nextBusinessSlots,
 } from "../lib/business-hours";
 import { getFreeSlots } from "../lib/google-calendar";
-import { postToChannel, sendViewingConfirmationDm } from "../lib/slack";
+import {
+  notifyAgentViewingCancelled,
+  notifyAgentViewingRequest,
+  notifyLeadEscalation,
+  notifyOperationalAlert,
+  resolveBrokerageRouting,
+} from "../lib/notifications";
 import { sendWhatsAppTwoPhase } from "../lib/twilio";
 
 /**
@@ -226,7 +232,10 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       const projectId = item.project_id;
       const caption = item.caption;
       if (!projectId || !caption) {
-        failed.push({ project_id: projectId ?? "unknown", reason: "project_id_or_caption_missing" });
+        failed.push({
+          project_id: projectId ?? "unknown",
+          reason: "project_id_or_caption_missing",
+        });
         continue;
       }
       const trimmedCaption = caption.length > 600 ? `${caption.slice(0, 597)}...` : caption;
@@ -396,17 +405,10 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       );
     });
 
-    const brokRows = await ctx.db
-      .select({
-        slackLeadsChannelId: brokerages.slackLeadsChannelId,
-      })
-      .from(brokerages)
-      .where(sql`${brokerages.id} = ${ctx.agentContext.brokerageId}`)
-      .limit(1);
-    const channelId = brokRows[0]?.slackLeadsChannelId;
+    const routing = await resolveBrokerageRouting(ctx.db, ctx.agentContext.brokerageId);
 
-    // Pull lead profile + last 6 turns for Slack context. The human agent
-    // can scan the card and pick up the conversation without opening
+    // Pull lead profile + last 6 turns for the escalation card. The human
+    // agent can scan the card and pick up the conversation without opening
     // anything else.
     const leadRows = await ctx.db
       .select({
@@ -447,60 +449,57 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     const dashOrigin = process.env.RAILWAY_PUBLIC_URL ?? "http://localhost:8080";
     const threadUrl = `${dashOrigin}/chat/${encodeURIComponent(lead?.phone ?? "")}`;
 
-    if (channelId) {
-      try {
-        await postToChannel({
-          channelId,
-          text: `Escalation needed (${reason}): ${summary}`,
-          blocks: [
-            {
-              type: "header",
-              text: { type: "plain_text", text: "Lead needs a human" },
-            },
-            {
-              type: "section",
-              fields: [
-                {
-                  type: "mrkdwn",
-                  text: `*Lead*\n${lead?.name ?? "Anonymous"}\n${lead?.phone ?? "(unknown)"}`,
-                },
-                { type: "mrkdwn", text: `*Reason*\n${reason}` },
-              ],
-            },
-            { type: "section", text: { type: "mrkdwn", text: `*Profile so far*\n${profile}` } },
-            { type: "section", text: { type: "mrkdwn", text: `*Why bot escalated*\n${summary}` } },
-            { type: "divider" },
-            {
-              type: "section",
-              text: {
+    if (routing) {
+      await notifyLeadEscalation({
+        db: ctx.db,
+        routing,
+        reason,
+        text: `Escalation needed (${reason}): ${summary}`,
+        blocks: [
+          {
+            type: "header",
+            text: { type: "plain_text", text: "Lead needs a human" },
+          },
+          {
+            type: "section",
+            fields: [
+              {
                 type: "mrkdwn",
-                text: `*Last ${ctx.agentContext.recentMessages.slice(-6).length} turns*\n${recentTurns || "_(none)_"}`,
+                text: `*Lead*\n${lead?.name ?? "Anonymous"}\n${lead?.phone ?? "(unknown)"}`,
               },
+              { type: "mrkdwn", text: `*Reason*\n${reason}` },
+            ],
+          },
+          { type: "section", text: { type: "mrkdwn", text: `*Profile so far*\n${profile}` } },
+          { type: "section", text: { type: "mrkdwn", text: `*Why bot escalated*\n${summary}` } },
+          { type: "divider" },
+          {
+            type: "section",
+            text: {
+              type: "mrkdwn",
+              text: `*Last ${ctx.agentContext.recentMessages.slice(-6).length} turns*\n${recentTurns || "_(none)_"}`,
             },
-            {
-              type: "actions",
-              elements: [
-                {
-                  type: "button",
-                  text: { type: "plain_text", text: "Open full thread" },
-                  url: threadUrl,
-                  action_id: `open_thread:${ctx.agentContext.conversationId}`,
-                },
-              ],
-            },
-          ],
-        });
-      } catch (err) {
-        return {
-          escalated: true,
-          reason,
-          summary,
-          slack_alert: "failed",
-          slack_error: err instanceof Error ? err.message : String(err),
-        };
-      }
+          },
+          {
+            type: "actions",
+            elements: [
+              {
+                type: "button",
+                text: { type: "plain_text", text: "Open full thread" },
+                url: threadUrl,
+                action_id: `open_thread:${ctx.agentContext.conversationId}`,
+              },
+            ],
+          },
+        ],
+      });
     }
-    return { escalated: true, reason, summary, slack_alert: channelId ? "sent" : "skipped" };
+    return {
+      escalated: true,
+      reason,
+      summary,
+      alert: routing ? "sent" : "skipped",
+    };
   },
 
   propose_viewing_slots: async (input, ctx) => {
@@ -599,12 +598,18 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
 
     // H3: agent fallback chain.
     let agentId: string | null = null;
-    let agentRow: { id: string; name: string; slackUserId: string | null } | null = null;
+    let agentRow: {
+      id: string;
+      name: string;
+      phone: string | null;
+      slackUserId: string | null;
+    } | null = null;
     if (listing.agentId) {
       const candidate = await ctx.db
         .select({
           id: agents.id,
           name: agents.name,
+          phone: agents.phone,
           slackUserId: agents.slackUserId,
           active: agents.active,
         })
@@ -616,6 +621,7 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
         agentRow = {
           id: candidate[0].id,
           name: candidate[0].name,
+          phone: candidate[0].phone,
           slackUserId: candidate[0].slackUserId,
         };
       }
@@ -628,7 +634,12 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       const rrAgentId = rr[0]?.find_round_robin_agent ?? null;
       if (rrAgentId) {
         const detail = await ctx.db
-          .select({ id: agents.id, name: agents.name, slackUserId: agents.slackUserId })
+          .select({
+            id: agents.id,
+            name: agents.name,
+            phone: agents.phone,
+            slackUserId: agents.slackUserId,
+          })
           .from(agents)
           .where(sql`${agents.id} = ${rrAgentId}`)
           .limit(1);
@@ -639,16 +650,15 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       }
     }
     if (!agentId || !agentRow) {
-      // No active agent — alert broker channel and return error.
-      if (brok.slackLeadsChannelId) {
-        try {
-          await postToChannel({
-            channelId: brok.slackLeadsChannelId,
-            text: `URGENT: viewing requested but no active agent available for ${listing.title}.`,
-          });
-        } catch (_err) {
-          // Slack outage — DB state is still consistent.
-        }
+      // No active agent — alert broker and return error.
+      const routingForUrgent = await resolveBrokerageRouting(ctx.db, ctx.agentContext.brokerageId);
+      if (routingForUrgent) {
+        await notifyOperationalAlert({
+          db: ctx.db,
+          routing: routingForUrgent,
+          destination: "leads",
+          text: `URGENT: viewing requested but no active agent available for ${listing.title}.`,
+        });
       }
       return { error: "no_active_agent" };
     }
@@ -687,30 +697,37 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       timeoutAt,
     });
 
-    // Send the Slack DM. If Slack is down, leave the row in proposed state —
-    // the viewing-timeout cron will catch it.
-    if (agentRow.slackUserId) {
+    // Notify the agent. If the channel is down or unconfigured, leave the
+    // viewing row in proposed state — the viewing-timeout cron will catch it.
+    const routingForViewing = await resolveBrokerageRouting(ctx.db, ctx.agentContext.brokerageId);
+    let notifyResult: { delivered: number; skipped: number; error?: string } | null = null;
+    if (routingForViewing) {
       try {
-        await sendViewingConfirmationDm({
-          agentSlackUserId: agentRow.slackUserId,
-          viewingId,
-          leadName: lead.name,
-          leadPhone: lead.phone,
-          listingTitle: listing.title,
-          listingArea: listing.area,
-          listingPriceAed: Number(listing.priceAed),
-          listingTransaction: listing.transaction as "sale" | "rent",
-          scheduledAt,
+        const r = await notifyAgentViewingRequest({
+          db: ctx.db,
+          routing: routingForViewing,
+          agent: {
+            id: agentId,
+            name: agentRow.name,
+            phone: agentRow.phone ?? "",
+            slackUserId: agentRow.slackUserId,
+          },
+          viewing: { id: viewingId, scheduledAt },
+          listing: {
+            title: listing.title,
+            area: listing.area,
+            priceAed: Number(listing.priceAed),
+            transaction: listing.transaction as "sale" | "rent",
+          },
+          lead: { name: lead.name, phone: lead.phone },
           timezone: cfg.timezone,
         });
+        notifyResult = { delivered: r.delivered.length, skipped: r.skipped.length };
       } catch (err) {
-        return {
-          viewing_id: viewingId,
-          agent_id: agentId,
-          agent_name: agentRow.name,
-          scheduled_at: scheduledAt.toISOString(),
-          slack_dm: "failed",
-          slack_error: err instanceof Error ? err.message : String(err),
+        notifyResult = {
+          delivered: 0,
+          skipped: 1,
+          error: err instanceof Error ? err.message : String(err),
         };
       }
     }
@@ -720,7 +737,7 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       agent_id: agentId,
       agent_name: agentRow.name,
       scheduled_at: scheduledAt.toISOString(),
-      slack_dm: agentRow.slackUserId ? "sent" : "no_slack_id",
+      notification: notifyResult ?? { delivered: 0, skipped: 0 },
     };
   },
 
@@ -758,19 +775,28 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     // Notify the assigned agent if there was one.
     if (v.agentId) {
       const agentRows = await ctx.db
-        .select({ slackUserId: agents.slackUserId, name: agents.name })
+        .select({
+          id: agents.id,
+          name: agents.name,
+          phone: agents.phone,
+          slackUserId: agents.slackUserId,
+        })
         .from(agents)
         .where(sql`${agents.id} = ${v.agentId}`)
         .limit(1);
-      const slackUserId = agentRows[0]?.slackUserId;
-      if (slackUserId) {
-        try {
-          await postToChannel({
-            channelId: slackUserId,
+      const a = agentRows[0];
+      if (a) {
+        const routingForCancel = await resolveBrokerageRouting(
+          ctx.db,
+          ctx.agentContext.brokerageId,
+        );
+        if (routingForCancel) {
+          await notifyAgentViewingCancelled({
+            db: ctx.db,
+            routing: routingForCancel,
+            agent: { id: a.id, phone: a.phone ?? "", slackUserId: a.slackUserId },
             text: `Lead cancelled the viewing on ${v.scheduledAt.toISOString()} — reason: ${reason}`,
           });
-        } catch {
-          // ignore — cancellation is already persisted
         }
       }
     }
@@ -873,7 +899,11 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
         { id: "3br", title: "3 bedrooms" },
         { id: "4br", title: "4 bedrooms" },
         { id: "5br_plus", title: "5+ bedrooms" },
-        { id: "flexible_bedrooms", title: "Flexible / Multiple", description: "I'd consider a range" },
+        {
+          id: "flexible_bedrooms",
+          title: "Flexible / Multiple",
+          description: "I'd consider a range",
+        },
       ],
     });
   },
@@ -1056,12 +1086,14 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     const actions: Array<{ id: string; title: string; description?: string }> = [];
     for (let i = 0; i < times.length; i++) {
       const slot = times[i]!;
-      const timeLabel = new Date(slot.startIso).toLocaleTimeString("en-GB", {
-        timeZone: timezone,
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      }).slice(0, 24);
+      const timeLabel = new Date(slot.startIso)
+        .toLocaleTimeString("en-GB", {
+          timeZone: timezone,
+          hour: "numeric",
+          minute: "2-digit",
+          hour12: true,
+        })
+        .slice(0, 24);
       variables[`${i + 1}id`] = slot.startIso;
       variables[`${i + 1}title`] = timeLabel;
       variables[`${i + 1}desc`] = "60 min";

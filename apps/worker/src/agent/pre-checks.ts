@@ -1,7 +1,11 @@
 import { type Database, brokerages, conversations, leads, sql } from "@whatsappos/db";
 import type { AgentContext, Logger, PreCheckResult } from "@whatsappos/shared";
 import { writeAudit } from "../lib/audit";
-import { postToChannel } from "../lib/slack";
+import {
+  notifyLeadEscalation,
+  notifyPiiDeletionRequest,
+  resolveBrokerageRouting,
+} from "../lib/notifications";
 import {
   classifyDeletionRequest,
   classifyInjection,
@@ -300,13 +304,7 @@ async function queueDeletionForAdminApproval(
   inboundBody: string,
   log: Logger,
 ): Promise<void> {
-  // Look up the admin channel id and lead phone from the brokerage.
-  const brokerageRows = await db
-    .select({ adminChannelId: brokerages.slackAdminChannelId })
-    .from(brokerages)
-    .where(sql`${brokerages.id} = ${ctx.brokerageId}`)
-    .limit(1);
-  const adminChannelId = brokerageRows[0]?.adminChannelId;
+  const routing = await resolveBrokerageRouting(db, ctx.brokerageId);
   const leadRows = await db
     .select({ phone: leads.phone, name: leads.name })
     .from(leads)
@@ -322,15 +320,17 @@ async function queueDeletionForAdminApproval(
     metadata: { excerpt: inboundBody.slice(0, 200) },
   });
 
-  if (!adminChannelId) {
-    log.warn("deletion request: no admin channel configured", {
+  if (!routing) {
+    log.warn("deletion request: brokerage routing not found", {
       conversation_id: ctx.conversationId,
     });
     return;
   }
   try {
-    await postToChannel({
-      channelId: adminChannelId,
+    await notifyPiiDeletionRequest({
+      db,
+      log,
+      routing,
       text: `PII deletion request from ${leadRows[0]?.name ?? "Anonymous"} (${leadRows[0]?.phone ?? "?"})`,
       blocks: [
         {
@@ -380,10 +380,9 @@ async function queueDeletionForAdminApproval(
           ],
         },
       ],
-      log,
     });
   } catch (err) {
-    log.error("deletion request: slack post failed", {
+    log.error("deletion request: notification failed", {
       conversation_id: ctx.conversationId,
       err: err instanceof Error ? err.message : String(err),
     });
@@ -436,14 +435,9 @@ async function postPreCheckEscalationAlert(args: {
   inboundBody: string;
 }): Promise<void> {
   try {
-    const brokRows = await args.db
-      .select({ slackLeadsChannelId: brokerages.slackLeadsChannelId })
-      .from(brokerages)
-      .where(sql`${brokerages.id} = ${args.brokerageId}`)
-      .limit(1);
-    const channelId = brokRows[0]?.slackLeadsChannelId;
-    if (!channelId) {
-      args.log.warn("pre-check escalation alert: no leads channel configured", {
+    const routing = await resolveBrokerageRouting(args.db, args.brokerageId);
+    if (!routing) {
+      args.log.warn("pre-check escalation alert: brokerage not found", {
         conversation_id: args.conversationId,
       });
       return;
@@ -481,8 +475,11 @@ async function postPreCheckEscalationAlert(args: {
     const truncated =
       args.inboundBody.length > 280 ? `${args.inboundBody.slice(0, 280)}…` : args.inboundBody;
 
-    await postToChannel({
-      channelId,
+    await notifyLeadEscalation({
+      db: args.db,
+      log: args.log,
+      routing,
+      reason: args.reason,
       text: `Lead needs a human (${args.reason})`,
       blocks: [
         { type: "header", text: { type: "plain_text", text: "Lead needs a human" } },
@@ -511,10 +508,9 @@ async function postPreCheckEscalationAlert(args: {
           ],
         },
       ],
-      log: args.log,
     });
   } catch (err) {
-    args.log.error("pre-check escalation slack alert failed", {
+    args.log.error("pre-check escalation alert failed", {
       conversation_id: args.conversationId,
       err: err instanceof Error ? err.message : String(err),
     });

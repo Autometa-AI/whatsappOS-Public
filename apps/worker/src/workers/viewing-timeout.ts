@@ -1,6 +1,10 @@
 import { type Database, sql } from "@whatsappos/db";
 import type { Logger } from "@whatsappos/shared";
-import { postToChannel, sendViewingConfirmationDm } from "../lib/slack";
+import {
+  type NotificationChannel,
+  notifyAgentViewingRequest,
+  notifyOperationalAlert,
+} from "../lib/notifications";
 import { sendWhatsAppTwoPhase } from "../lib/twilio";
 
 /**
@@ -47,10 +51,14 @@ export function startViewingTimeoutRunner(opts: ViewingTimeoutRunnerOptions): ()
 type PendingRow = {
   viewing_id: string;
   agent_id: string;
+  agent_phone: string | null;
   agent_slack_user_id: string | null;
   agent_name: string;
   brokerage_id: string;
+  notification_channel: NotificationChannel;
   slack_leads_channel_id: string | null;
+  slack_admin_channel_id: string | null;
+  broker_phone: string | null;
   timezone: string;
   scheduled_at: Date;
   listing_title: string;
@@ -71,10 +79,14 @@ async function runOnce(db: Database, log: Logger): Promise<void> {
       SELECT
         v.id AS viewing_id,
         v.agent_id,
+        ag.phone AS agent_phone,
         ag.slack_user_id AS agent_slack_user_id,
         ag.name AS agent_name,
         v.brokerage_id,
+        b.notification_channel,
         b.slack_leads_channel_id,
+        b.slack_admin_channel_id,
+        b.broker_phone,
         b.timezone,
         v.scheduled_at,
         l.title AS listing_title,
@@ -112,59 +124,70 @@ async function runOnce(db: Database, log: Logger): Promise<void> {
           ? "broker_alert"
           : "agent_reping";
 
+    const routing = {
+      brokerageId: row.brokerage_id,
+      notificationChannel: (row.notification_channel ?? "whatsapp") as NotificationChannel,
+      slackLeadsChannelId: row.slack_leads_channel_id,
+      slackAdminChannelId: row.slack_admin_channel_id,
+      brokerPhone: row.broker_phone,
+    };
+
     if (tier === "agent_reping") {
-      // Only re-ping if we haven't already (we don't track this in DB yet,
-      // so just check that escalated_at is null and elapsed < 30 min).
-      if (row.agent_slack_user_id) {
-        try {
-          await sendViewingConfirmationDm({
-            agentSlackUserId: row.agent_slack_user_id,
-            viewingId: row.viewing_id,
-            leadName: row.lead_name,
-            leadPhone: row.lead_phone,
-            listingTitle: row.listing_title,
-            listingArea: row.listing_area,
-            listingPriceAed: Number(row.listing_price_aed),
-            listingTransaction: row.listing_transaction,
-            scheduledAt: row.scheduled_at,
-            timezone: row.timezone,
-            log,
-          });
-          log.info("viewing-timeout: agent re-ping", {
-            viewing_id: row.viewing_id,
-            agent_id: row.agent_id,
-          });
-        } catch (err) {
-          log.warn("viewing-timeout: re-ping failed", {
-            viewing_id: row.viewing_id,
-            err: err instanceof Error ? err.message : String(err),
-          });
-        }
+      try {
+        await notifyAgentViewingRequest({
+          db,
+          log,
+          routing,
+          agent: {
+            id: row.agent_id,
+            name: row.agent_name,
+            phone: row.agent_phone ?? "",
+            slackUserId: row.agent_slack_user_id,
+          },
+          viewing: { id: row.viewing_id, scheduledAt: row.scheduled_at },
+          listing: {
+            title: row.listing_title,
+            area: row.listing_area,
+            priceAed: Number(row.listing_price_aed),
+            transaction: row.listing_transaction,
+          },
+          lead: { name: row.lead_name, phone: row.lead_phone },
+          timezone: row.timezone,
+        });
+        log.info("viewing-timeout: agent re-ping", {
+          viewing_id: row.viewing_id,
+          agent_id: row.agent_id,
+        });
+      } catch (err) {
+        log.warn("viewing-timeout: re-ping failed", {
+          viewing_id: row.viewing_id,
+          err: err instanceof Error ? err.message : String(err),
+        });
       }
       continue;
     }
 
     if (tier === "broker_alert") {
       if (row.escalated_at) continue; // already alerted
-      if (row.slack_leads_channel_id) {
-        try {
-          await postToChannel({
-            channelId: row.slack_leads_channel_id,
-            text: `Viewing pending >60min — ${row.agent_name} hasn't responded yet for ${row.listing_title}.`,
-            log,
-          });
-        } catch (err) {
-          log.warn("viewing-timeout: broker alert failed", {
-            viewing_id: row.viewing_id,
-            err: err instanceof Error ? err.message : String(err),
-          });
-          continue;
-        }
+      try {
+        await notifyOperationalAlert({
+          db,
+          log,
+          routing,
+          destination: "leads",
+          text: `Viewing pending >60min — ${row.agent_name} hasn't responded yet for ${row.listing_title}.`,
+        });
+      } catch (err) {
+        log.warn("viewing-timeout: broker alert failed", {
+          viewing_id: row.viewing_id,
+          err: err instanceof Error ? err.message : String(err),
+        });
+        continue;
       }
       await db.execute(
         sql`UPDATE viewing_confirmations
             SET escalated_at = now(),
-                escalated_to = ${row.slack_leads_channel_id ?? "channel_unset"}
+                escalated_to = ${row.slack_leads_channel_id ?? row.broker_phone ?? "channel_unset"}
             WHERE viewing_id = ${row.viewing_id}::uuid`,
       );
       log.info("viewing-timeout: broker alert sent", { viewing_id: row.viewing_id });

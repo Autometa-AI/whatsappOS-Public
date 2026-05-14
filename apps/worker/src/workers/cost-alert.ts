@@ -1,7 +1,7 @@
 import { type Database, sql } from "@whatsappos/db";
 import type { Logger } from "@whatsappos/shared";
+import { type NotificationChannel, notifyOperationalAlert } from "../lib/notifications";
 import { captureEvent } from "../lib/posthog";
-import { postToChannel } from "../lib/slack";
 
 /**
  * Cost-alert cron at 02:00 daily.
@@ -25,7 +25,10 @@ type SpendRow = Record<string, unknown> & {
   yesterday_usd: number;
   rolling_avg_usd: number;
   multiplier: number;
+  notification_channel: NotificationChannel;
   slack_leads_channel_id: string | null;
+  slack_admin_channel_id: string | null;
+  broker_phone: string | null;
 };
 
 export async function runCostAlert(args: CostAlertRunArgs): Promise<void> {
@@ -40,7 +43,10 @@ export async function runCostAlert(args: CostAlertRunArgs): Promise<void> {
         SELECT
           b.id AS brokerage_id,
           b.cost_alert_threshold_multiplier::numeric AS multiplier,
+          b.notification_channel,
           b.slack_leads_channel_id,
+          b.slack_admin_channel_id,
+          b.broker_phone,
           COALESCE(
             (SELECT SUM(anthropic_estimated_usd)::numeric FROM cost_tracking
               WHERE brokerage_id = b.id AND date = ${yesterday}::date),
@@ -67,20 +73,26 @@ export async function runCostAlert(args: CostAlertRunArgs): Promise<void> {
     if (yesterdayUsd < avgUsd * mult) continue;
 
     const text = `:warning: Cost spike — yesterday's Anthropic spend was $${yesterdayUsd.toFixed(2)}, ${(yesterdayUsd / avgUsd).toFixed(1)}× the 7-day rolling average ($${avgUsd.toFixed(2)}/day).`;
-    if (r.slack_leads_channel_id) {
-      try {
-        await postToChannel({
-          channelId: r.slack_leads_channel_id,
-          text,
-          log,
-        });
-      } catch (err) {
-        log.warn("cost-alert: slack post failed", {
-          brokerage_id: r.brokerage_id,
-          err: err instanceof Error ? err.message : String(err),
-        });
-        continue;
-      }
+    try {
+      await notifyOperationalAlert({
+        db,
+        log,
+        routing: {
+          brokerageId: r.brokerage_id,
+          notificationChannel: (r.notification_channel ?? "whatsapp") as NotificationChannel,
+          slackLeadsChannelId: r.slack_leads_channel_id,
+          slackAdminChannelId: r.slack_admin_channel_id,
+          brokerPhone: r.broker_phone,
+        },
+        destination: "leads",
+        text,
+      });
+    } catch (err) {
+      log.warn("cost-alert: notification failed", {
+        brokerage_id: r.brokerage_id,
+        err: err instanceof Error ? err.message : String(err),
+      });
+      continue;
     }
     captureEvent({
       brokerageId: r.brokerage_id,

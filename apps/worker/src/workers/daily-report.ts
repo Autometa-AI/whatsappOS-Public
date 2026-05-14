@@ -1,7 +1,7 @@
 import { type Database, sql } from "@whatsappos/db";
 import type { Logger } from "@whatsappos/shared";
+import { type NotificationChannel, notifyOperationalAlert } from "../lib/notifications";
 import { captureEvent } from "../lib/posthog";
-import { postToChannel } from "../lib/slack";
 import { sendWhatsAppTwoPhase } from "../lib/twilio";
 
 /**
@@ -39,7 +39,9 @@ type MetricsRow = Record<string, unknown> & {
 type BrokerageRow = Record<string, unknown> & {
   id: string;
   timezone: string;
+  notification_channel: NotificationChannel;
   slack_leads_channel_id: string | null;
+  slack_admin_channel_id: string | null;
   broker_phone: string | null;
 };
 
@@ -51,7 +53,8 @@ export async function runDailyReport(args: DailyReportRunArgs): Promise<void> {
 
   const brokerages = (await db.execute<BrokerageRow>(
     sql`
-      SELECT id, timezone, slack_leads_channel_id, broker_phone
+      SELECT id, timezone, notification_channel, slack_leads_channel_id,
+             slack_admin_channel_id, broker_phone
       FROM brokerages
       WHERE ai_paused = false OR ai_paused_reason != 'sai_disabled'
     `,
@@ -172,23 +175,29 @@ export async function runDailyReport(args: DailyReportRunArgs): Promise<void> {
 
     const summary = formatSummary(reportDate, m, leakRatePct, leakEventsCount);
 
-    if (b.slack_leads_channel_id) {
-      try {
-        await postToChannel({
-          channelId: b.slack_leads_channel_id,
-          text: summary.title,
-          blocks: [
-            { type: "header", text: { type: "plain_text", text: summary.title } },
-            { type: "section", text: { type: "mrkdwn", text: summary.body } },
-          ],
-          log,
-        });
-      } catch (err) {
-        log.warn("daily-report: slack post failed", {
-          brokerage_id: b.id,
-          err: err instanceof Error ? err.message : String(err),
-        });
-      }
+    try {
+      await notifyOperationalAlert({
+        db,
+        log,
+        routing: {
+          brokerageId: b.id,
+          notificationChannel: (b.notification_channel ?? "whatsapp") as NotificationChannel,
+          slackLeadsChannelId: b.slack_leads_channel_id,
+          slackAdminChannelId: b.slack_admin_channel_id,
+          brokerPhone: b.broker_phone,
+        },
+        destination: "leads",
+        text: summary.title,
+        blocks: [
+          { type: "header", text: { type: "plain_text", text: summary.title } },
+          { type: "section", text: { type: "mrkdwn", text: summary.body } },
+        ],
+      });
+    } catch (err) {
+      log.warn("daily-report: notification failed", {
+        brokerage_id: b.id,
+        err: err instanceof Error ? err.message : String(err),
+      });
     }
 
     if (b.broker_phone) {
