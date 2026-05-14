@@ -12,6 +12,7 @@ import { createDashboardMembersRoute } from "./routes/dashboard-members";
 import { createDemoTriggerRoute } from "./routes/demo-trigger";
 import { healthRoute } from "./routes/health";
 import { createLoginRoute } from "./routes/login";
+import { statusRoute } from "./routes/status";
 import { createOAuthGoogleRoute } from "./routes/oauth-google";
 import { createPwaRoute } from "./routes/pwa";
 import { createSlackActionRoute } from "./routes/slack-action";
@@ -56,6 +57,7 @@ export function buildApp(opts: { inboundQueue?: Queue } = {}) {
     honoLogger((message) => log.debug(message)),
   );
   app.route("/", healthRoute);
+  app.route("/", statusRoute);
   app.route(
     "/",
     createTwilioInboundRoute({
