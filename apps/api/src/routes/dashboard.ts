@@ -103,7 +103,10 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     const form = await c.req.formData();
     const enable = form.get("enable") === "1";
     const ret = String(form.get("return") ?? `/dashboard/${encodeURIComponent(slug)}`);
-    c.header("Set-Cookie", `dev_mode=${enable ? "1" : "0"}; Path=/; Max-Age=${enable ? 60 * 60 * 24 * 30 : 0}; SameSite=Lax`);
+    c.header(
+      "Set-Cookie",
+      `dev_mode=${enable ? "1" : "0"}; Path=/; Max-Age=${enable ? 60 * 60 * 24 * 30 : 0}; SameSite=Lax`,
+    );
     return c.redirect(ret, 303);
   });
 
@@ -269,7 +272,9 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
       }
     }
 
-    return c.html(leadDetailHtml(data, isDevMode(c.req.raw), analysis, analysisError, c.get("user").role));
+    return c.html(
+      leadDetailHtml(data, isDevMode(c.req.raw), analysis, analysisError, c.get("user").role),
+    );
   });
 
   // Agents read-only list.
@@ -325,10 +330,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     if ("error" in result) {
       return c.html(offPlanFormHtml(brok, isDevMode(c.req.raw), result.error, null), 400);
     }
-    return c.redirect(
-      `/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-created`,
-      303,
-    );
+    return c.redirect(`/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-created`, 303);
   });
 
   route.get("/dashboard/:slug/off-plan/:id/edit", async (c) => {
@@ -352,10 +354,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
       const proj = await loadOffPlanForEdit(deps.db, brok.id, id);
       return c.html(offPlanFormHtml(brok, isDevMode(c.req.raw), error, proj), 400);
     }
-    return c.redirect(
-      `/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-updated`,
-      303,
-    );
+    return c.redirect(`/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-updated`, 303);
   });
 
   route.post("/dashboard/:slug/off-plan/:id/delete", async (c) => {
@@ -364,10 +363,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     const brok = await loadBrokerageHeader(deps.db, slug);
     if (!brok) return c.html(notFoundPage(slug), 404);
     await deleteOffPlan(deps.db, brok.id, id);
-    return c.redirect(
-      `/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-deleted`,
-      303,
-    );
+    return c.redirect(`/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-deleted`, 303);
   });
 
   return route;
@@ -503,6 +499,13 @@ interface SettingsData {
   costAlertThresholdMultiplier: number;
   agentConfirmationTimeoutMinutesBusiness: number;
   agentConfirmationTimeoutMinutesAfterHours: number;
+  // Portal email-bridge (Bayut / Property Finder / Dubizzle / future portals).
+  // The slug determines the inbound address brokers forward portal lead
+  // emails to: `leads-<slug>@<portalInboundDomain>`. Auto-provisioned to the
+  // brokerage's own slug if the admin saves with this field empty.
+  portalInboundSlug: string | null;
+  portalAutoMessage: boolean;
+  portalInboundDomain: string;
 }
 
 async function loadSettings(db: Database, slug: string): Promise<SettingsData | null> {
@@ -514,7 +517,8 @@ async function loadSettings(db: Database, slug: string): Promise<SettingsData | 
                daily_anthropic_spend_cap_usd::text, per_conversation_hourly_cost_cap_usd::text,
                cost_alert_threshold_multiplier::text,
                agent_confirmation_timeout_minutes_business,
-               agent_confirmation_timeout_minutes_after_hours
+               agent_confirmation_timeout_minutes_after_hours,
+               portal_inbound_slug, portal_auto_message
         FROM brokerages WHERE slug = ${slug} LIMIT 1`,
   )) as unknown as Array<Record<string, unknown>>;
   const r = rows[0];
@@ -539,8 +543,15 @@ async function loadSettings(db: Database, slug: string): Promise<SettingsData | 
     dailyAnthropicSpendCapUsd: Number(r.daily_anthropic_spend_cap_usd ?? 10),
     perConversationHourlyCostCapUsd: Number(r.per_conversation_hourly_cost_cap_usd ?? 1),
     costAlertThresholdMultiplier: Number(r.cost_alert_threshold_multiplier ?? 3),
-    agentConfirmationTimeoutMinutesBusiness: Number(r.agent_confirmation_timeout_minutes_business ?? 30),
-    agentConfirmationTimeoutMinutesAfterHours: Number(r.agent_confirmation_timeout_minutes_after_hours ?? 240),
+    agentConfirmationTimeoutMinutesBusiness: Number(
+      r.agent_confirmation_timeout_minutes_business ?? 30,
+    ),
+    agentConfirmationTimeoutMinutesAfterHours: Number(
+      r.agent_confirmation_timeout_minutes_after_hours ?? 240,
+    ),
+    portalInboundSlug: (r.portal_inbound_slug as string | null) ?? null,
+    portalAutoMessage: Boolean(r.portal_auto_message ?? true),
+    portalInboundDomain: getEnv().PORTAL_INBOUND_DOMAIN,
   };
 }
 
@@ -551,12 +562,16 @@ async function updateSettings(
 ): Promise<string | null> {
   const businessHoursStart = String(form.get("business_hours_start") ?? "").trim();
   const businessHoursEnd = String(form.get("business_hours_end") ?? "").trim();
-  const businessDays = form.getAll("business_days").map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+  const businessDays = form
+    .getAll("business_days")
+    .map((v) => Number(v))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
   const timezone = String(form.get("timezone") ?? "Asia/Dubai").trim();
   const defaultLanguage = String(form.get("default_language") ?? "en").trim();
   const consentMode = String(form.get("consent_mode") ?? "always").trim();
   const reraPermit = String(form.get("rera_permit") ?? "").trim() || null;
-  const reraDisclosureRequired = form.get("rera_disclosure_required") === "on" || form.get("rera_disclosure_required") === "1";
+  const reraDisclosureRequired =
+    form.get("rera_disclosure_required") === "on" || form.get("rera_disclosure_required") === "1";
   const brokerPhone = String(form.get("broker_phone") ?? "").trim() || null;
   const brokerSlackUserId = String(form.get("broker_slack_user_id") ?? "").trim() || null;
   const slackLeadsChannelId = String(form.get("slack_leads_channel_id") ?? "").trim() || null;
@@ -564,22 +579,59 @@ async function updateSettings(
   const dailyCapRaw = String(form.get("daily_anthropic_spend_cap_usd") ?? "").trim();
   const hourlyCapRaw = String(form.get("per_conversation_hourly_cost_cap_usd") ?? "").trim();
   const alertMultRaw = String(form.get("cost_alert_threshold_multiplier") ?? "").trim();
-  const agentTimeoutBusinessRaw = String(form.get("agent_confirmation_timeout_minutes_business") ?? "").trim();
-  const agentTimeoutAfterHoursRaw = String(form.get("agent_confirmation_timeout_minutes_after_hours") ?? "").trim();
+  const agentTimeoutBusinessRaw = String(
+    form.get("agent_confirmation_timeout_minutes_business") ?? "",
+  ).trim();
+  const agentTimeoutAfterHoursRaw = String(
+    form.get("agent_confirmation_timeout_minutes_after_hours") ?? "",
+  ).trim();
+  // Portal email-bridge — empty input → auto-provision from brokerage.slug
+  // on the first save (handled below). The DB has a format CHECK on the
+  // final value so we don't need to validate twice; we still bail early
+  // with a friendlier message if the admin types something disallowed.
+  const portalInboundSlugRawInput = String(form.get("portal_inbound_slug") ?? "")
+    .trim()
+    .toLowerCase();
+  const portalAutoMessage =
+    form.get("portal_auto_message") === "on" || form.get("portal_auto_message") === "1";
 
   if (!/^\d{2}:\d{2}$/.test(businessHoursStart) || !/^\d{2}:\d{2}$/.test(businessHoursEnd))
     return "Business hours must be in HH:MM format.";
-  if (!["en", "ar", "hi"].includes(defaultLanguage)) return "Default language must be en, ar, or hi.";
+  if (!["en", "ar", "hi"].includes(defaultLanguage))
+    return "Default language must be en, ar, or hi.";
   if (!["always", "after_hours", "off"].includes(consentMode)) return "Invalid consent mode.";
   const dailyCap = Number(dailyCapRaw);
   const hourlyCap = Number(hourlyCapRaw);
   const alertMult = Number(alertMultRaw);
   const agentTimeoutBusiness = Math.round(Number(agentTimeoutBusinessRaw));
   const agentTimeoutAfterHours = Math.round(Number(agentTimeoutAfterHoursRaw));
-  if (!Number.isFinite(dailyCap) || dailyCap <= 0) return "Daily AI spend cap must be a positive number.";
-  if (!Number.isFinite(hourlyCap) || hourlyCap <= 0) return "Per-conversation cap must be a positive number.";
+  if (!Number.isFinite(dailyCap) || dailyCap <= 0)
+    return "Daily AI spend cap must be a positive number.";
+  if (!Number.isFinite(hourlyCap) || hourlyCap <= 0)
+    return "Per-conversation cap must be a positive number.";
   if (!Number.isFinite(alertMult) || alertMult <= 1) return "Cost alert multiplier must be > 1.";
   if (!businessDays.length) return "Pick at least one business day.";
+  if (
+    portalInboundSlugRawInput.length > 0 &&
+    !/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(portalInboundSlugRawInput)
+  ) {
+    return "Portal inbound slug: lowercase letters, numbers, and hyphens only (3–64 chars, no leading/trailing hyphen).";
+  }
+
+  // Auto-provisioning: if the admin saved with the slug field empty AND
+  // the brokerage has no slug yet, default to the brokerage's own slug
+  // (which already passes the format check). This makes onboarding zero-touch:
+  // the inbound address is ready the moment the admin opens settings.
+  let portalInboundSlugForUpdate: string | null = portalInboundSlugRawInput || null;
+  if (!portalInboundSlugForUpdate) {
+    const existing = (await db.execute<{ portal_inbound_slug: string | null; slug: string }>(
+      sql`SELECT portal_inbound_slug, slug FROM brokerages WHERE id = ${brokerageId}::uuid LIMIT 1`,
+    )) as unknown as Array<{ portal_inbound_slug: string | null; slug: string }>;
+    const e = existing[0];
+    if (e && !e.portal_inbound_slug && /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(e.slug)) {
+      portalInboundSlugForUpdate = e.slug;
+    }
+  }
 
   try {
     await db.execute(
@@ -600,12 +652,23 @@ async function updateSettings(
               per_conversation_hourly_cost_cap_usd = ${hourlyCap},
               cost_alert_threshold_multiplier = ${alertMult},
               agent_confirmation_timeout_minutes_business = ${agentTimeoutBusiness},
-              agent_confirmation_timeout_minutes_after_hours = ${agentTimeoutAfterHours}
+              agent_confirmation_timeout_minutes_after_hours = ${agentTimeoutAfterHours},
+              portal_inbound_slug = ${portalInboundSlugForUpdate},
+              portal_auto_message = ${portalAutoMessage}
           WHERE id = ${brokerageId}::uuid`,
     );
     return null;
   } catch (err) {
-    return err instanceof Error ? err.message : String(err);
+    // Friendlier message for the most likely DB error: another brokerage
+    // already owns this slug (uniqueIndex partial collision).
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("brokerages_portal_inbound_slug_uniq")) {
+      return "That portal inbound slug is already taken by another brokerage. Pick a different one.";
+    }
+    if (msg.includes("brokerages_portal_inbound_slug_format_check")) {
+      return "Portal inbound slug failed the format check (lowercase, alphanumeric, hyphens, 3–64 chars).";
+    }
+    return msg;
   }
 }
 
@@ -1019,7 +1082,11 @@ async function loadSummary(
             AND l.last_message_at > now() - interval '24 hours'
             AND l.last_message_at < now() - interval '1 hour') AS leads_stale
     `,
-  )) as unknown as Array<{ open_escalations: number; viewings_awaiting: number; leads_stale: number }>;
+  )) as unknown as Array<{
+    open_escalations: number;
+    viewings_awaiting: number;
+    leads_stale: number;
+  }>;
 
   return {
     brokerageName: String(row.name),
@@ -1072,7 +1139,8 @@ function friendlyDate(iso: string | null | undefined): string {
   if (diffMin < 1) return "just now";
   if (diffMin < 60) return `${diffMin} min ago`;
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24 && d.getDate() === now.getDate()) return `Today at ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+  if (diffHour < 24 && d.getDate() === now.getDate())
+    return `Today at ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (d.getDate() === yesterday.getDate() && d.getMonth() === yesterday.getMonth())
@@ -1593,9 +1661,13 @@ function renderSidebar(
     ${isAdmin ? link("agents-new", "+ Add agent", "+", `/dashboard/${slugEnc}/agents/new`, "add") : ""}
     ${isAdmin ? link("members", "Members", "⚇", `/dashboard/${slugEnc}/members`) : ""}
 
-    ${isAdmin ? `<div class="side-nav-section">Configuration</div>
+    ${
+      isAdmin
+        ? `<div class="side-nav-section">Configuration</div>
     ${link("settings", "Settings", "⚙", `/dashboard/${slugEnc}/settings`)}
-    ${link("activity", "Activity log", "▤", `/dashboard/${slugEnc}/activity`)}` : ""}
+    ${link("activity", "Activity log", "▤", `/dashboard/${slugEnc}/activity`)}`
+        : ""
+    }
   </nav>
 
   <div class="sidebar-footer">
@@ -1670,7 +1742,8 @@ function opPageShell(opts: {
   const returnPath = opts.returnPath ?? `/dashboard/${slugEnc}`;
   const role: Role = opts.role ?? "admin";
   // AI pause toggle is admin-only; everyone else gets no header action.
-  const actions = opts.headerActions ?? (role === "admin" ? renderAiPauseToggle(opts.slug, opts.aiPaused) : "");
+  const actions =
+    opts.headerActions ?? (role === "admin" ? renderAiPauseToggle(opts.slug, opts.aiPaused) : "");
   const toastHtml = opts.toast ? renderToast(opts.toast) : "";
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1794,12 +1867,13 @@ function renderToast(key: string): string {
  */
 function renderAvatar(name: string | null | undefined, sizePx = 32): string {
   const safeName = (name ?? "").trim() || "?";
-  const initials = safeName
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]!.toUpperCase())
-    .join("") || "?";
+  const initials =
+    safeName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p) => p[0]!.toUpperCase())
+      .join("") || "?";
   const palette = ["#0B4A3A", "#2E7D5B", "#D4623E", "#3E4855", "#8A94A2", "#0E1116"];
   let hash = 0;
   for (let i = 0; i < safeName.length; i++) {
@@ -1888,28 +1962,29 @@ async function loadEscalations(db: Database, slug: string): Promise<EscalationsD
 }
 
 function escalationsHtml(d: EscalationsData, devMode: boolean, role: Role = "admin"): string {
-  const body = d.rows.length === 0
-    ? `<div class="empty-state">
+  const body =
+    d.rows.length === 0
+      ? `<div class="empty-state">
         <div class="empty-state-glyph">✓</div>
         <div class="empty-state-title">No escalations</div>
         <div class="empty-state-sub">The bot is handling everyone right now. You'll see leads here when one needs a human touch.</div>
       </div>`
-    : d.rows
-        .map((r) => {
-          const fields = [
-            r.area ? `Area: <b>${escapeHtml(r.area)}</b>` : null,
-            r.bedrooms ? `Beds: <b>${escapeHtml(r.bedrooms)}</b>` : null,
-            r.budgetMax ? `Budget: <b>AED ${r.budgetMax.toLocaleString()}</b>` : null,
-            r.timeline ? `Timeline: <b>${escapeHtml(r.timeline)}</b>` : null,
-            r.financing ? `Financing: <b>${escapeHtml(r.financing)}</b>` : null,
-          ]
-            .filter(Boolean)
-            .join("  ·  ");
-          const when = friendlyDate(r.lastMessageAt);
-          const last = r.lastMessageBody
-            ? `<div style="color: var(--muted); font-size: 0.8125rem; margin-top: 0.5rem; white-space: pre-wrap;">"${escapeHtml(r.lastMessageBody.length > 200 ? `${r.lastMessageBody.slice(0, 200)}…` : r.lastMessageBody)}"</div>`
-            : "";
-          return `<a class="card" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/leads/${encodeURIComponent(r.phone)}" style="display: block; text-decoration: none; color: inherit;">
+      : d.rows
+          .map((r) => {
+            const fields = [
+              r.area ? `Area: <b>${escapeHtml(r.area)}</b>` : null,
+              r.bedrooms ? `Beds: <b>${escapeHtml(r.bedrooms)}</b>` : null,
+              r.budgetMax ? `Budget: <b>AED ${r.budgetMax.toLocaleString()}</b>` : null,
+              r.timeline ? `Timeline: <b>${escapeHtml(r.timeline)}</b>` : null,
+              r.financing ? `Financing: <b>${escapeHtml(r.financing)}</b>` : null,
+            ]
+              .filter(Boolean)
+              .join("  ·  ");
+            const when = friendlyDate(r.lastMessageAt);
+            const last = r.lastMessageBody
+              ? `<div style="color: var(--muted); font-size: 0.8125rem; margin-top: 0.5rem; white-space: pre-wrap;">"${escapeHtml(r.lastMessageBody.length > 200 ? `${r.lastMessageBody.slice(0, 200)}…` : r.lastMessageBody)}"</div>`
+              : "";
+            return `<a class="card" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/leads/${encodeURIComponent(r.phone)}" style="display: block; text-decoration: none; color: inherit;">
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
               <div>
                 <div style="font-weight: 600;">${escapeHtml(r.name ?? r.phone)}</div>
@@ -1924,8 +1999,8 @@ function escalationsHtml(d: EscalationsData, devMode: boolean, role: Role = "adm
             ${last}
             <div style="font-size: 0.6875rem; color: var(--muted); margin-top: 0.5rem;">Last message: ${when}</div>
           </a>`;
-        })
-        .join("");
+          })
+          .join("");
   return opPageShell({
     brokerageName: d.brokerageName,
     slug: d.brokerageSlug,
@@ -2311,9 +2386,34 @@ function leadDetailHtml(
     </div>
   </div>`;
 
-  const handlerLabel = d.conversationHandler === "ai" ? "AI receptionist" : d.conversationHandler === "escalated" ? "Human agent (escalated)" : d.conversationHandler === "human" ? "Human agent" : "Awaiting choice";
-  const stateLabel = d.conversationState === "active" ? "Open" : d.conversationState === "escalated" ? "Needs human" : d.conversationState === "spam" ? "Spam (silent)" : d.conversationState;
-  const consentLabel = d.consentChoice === "ai" ? "Talk to AI" : d.consentChoice === "ai_implicit" ? "Talk to AI (implicit)" : d.consentChoice === "human" ? "Wait for human" : d.consentChoice === "pending" ? "Asked, no reply yet" : d.consentChoice === "none" ? "Opted out" : null;
+  const handlerLabel =
+    d.conversationHandler === "ai"
+      ? "AI receptionist"
+      : d.conversationHandler === "escalated"
+        ? "Human agent (escalated)"
+        : d.conversationHandler === "human"
+          ? "Human agent"
+          : "Awaiting choice";
+  const stateLabel =
+    d.conversationState === "active"
+      ? "Open"
+      : d.conversationState === "escalated"
+        ? "Needs human"
+        : d.conversationState === "spam"
+          ? "Spam (silent)"
+          : d.conversationState;
+  const consentLabel =
+    d.consentChoice === "ai"
+      ? "Talk to AI"
+      : d.consentChoice === "ai_implicit"
+        ? "Talk to AI (implicit)"
+        : d.consentChoice === "human"
+          ? "Wait for human"
+          : d.consentChoice === "pending"
+            ? "Asked, no reply yet"
+            : d.consentChoice === "none"
+              ? "Opted out"
+              : null;
   const conversationCard = `<div class="card">
     <h2 class="section" style="margin-top:0">Conversation state</h2>
     <div class="meta-grid">
@@ -2326,8 +2426,9 @@ function leadDetailHtml(
     </div>
   </div>`;
 
-  const viewingsCard = d.viewings.length > 0
-    ? `<div class="card">
+  const viewingsCard =
+    d.viewings.length > 0
+      ? `<div class="card">
       <h2 class="section" style="margin-top:0">Viewings (${d.viewings.length})</h2>
       <table>
         <thead><tr><th>Listing</th><th>When</th><th>Agent</th><th>Status</th></tr></thead>
@@ -2345,7 +2446,7 @@ function leadDetailHtml(
         </tbody>
       </table>
     </div>`
-    : `<div class="card"><h2 class="section" style="margin-top:0">Viewings</h2><div class="empty">No viewings booked yet.</div></div>`;
+      : `<div class="card"><h2 class="section" style="margin-top:0">Viewings</h2><div class="empty">No viewings booked yet.</div></div>`;
 
   const chatTurns = d.messages
     .map((m) => {
@@ -2438,7 +2539,9 @@ function leadDetailHtml(
  * "what did the agent actually do this turn?" without trawling logs.
  */
 function renderTraceForOutbound(m: LeadDetailData["messages"][number]): string {
-  const j = m.agentActionJson as { tool_calls?: Array<{ tool: string; input?: unknown; output?: unknown }> } | null;
+  const j = m.agentActionJson as {
+    tool_calls?: Array<{ tool: string; input?: unknown; output?: unknown }>;
+  } | null;
   const toolCalls = j?.tool_calls ?? [];
   if (toolCalls.length === 0) {
     // Outbound came from a template path (pre-check, consent, fallback).
@@ -2537,7 +2640,12 @@ async function loadAgentsList(
   };
 }
 
-function agentsHtml(d: AgentsListData, devMode: boolean, ok: string | null, role: Role = "admin"): string {
+function agentsHtml(
+  d: AgentsListData,
+  devMode: boolean,
+  ok: string | null,
+  role: Role = "admin",
+): string {
   const slugEnc = encodeURIComponent(d.brokerageSlug);
   const searchBar = `<div class="section-head" style="margin-top: 0;">
     <div></div>
@@ -2557,9 +2665,11 @@ function agentsHtml(d: AgentsListData, devMode: boolean, ok: string | null, role
         <div class="empty-state-title">No agents yet</div>
         <div class="empty-state-sub">Add your first agent so the bot can route viewing confirmations to them.</div>
       </div>`;
-  const body = d.rows.length === 0
-    ? searchBar + empty
-    : searchBar + `<div class="card" style="padding: 0;">
+  const body =
+    d.rows.length === 0
+      ? searchBar + empty
+      : searchBar +
+        `<div class="card" style="padding: 0;">
         <table>
           <thead><tr>
             <th style="padding-left: 1rem;">Name</th><th>Languages</th><th>Listings</th><th>Slack ID</th><th>Status</th><th style="padding-right: 1rem;"></th>
@@ -2589,9 +2699,10 @@ function agentsHtml(d: AgentsListData, devMode: boolean, ok: string | null, role
         </table>
       </div>`;
   // Admins see the Add + Pause buttons in the header; non-admins get no header actions.
-  const headerActions = role === "admin"
-    ? `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/agents/new">+ Add agent</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
-    : "";
+  const headerActions =
+    role === "admin"
+      ? `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/agents/new">+ Add agent</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
+      : "";
   return opPageShell({
     brokerageName: d.brokerageName,
     slug: d.brokerageSlug,
@@ -2697,7 +2808,12 @@ async function loadListingsList(
   };
 }
 
-function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null, role: Role = "admin"): string {
+function listingsHtml(
+  d: ListingsListData,
+  devMode: boolean,
+  ok: string | null,
+  role: Role = "admin",
+): string {
   const slugEnc2 = encodeURIComponent(d.brokerageSlug);
   const filterHref = (tx: string, area: string) => {
     const p = new URLSearchParams();
@@ -2714,8 +2830,9 @@ function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null, 
     ${txTab("sale", "Sale")}
     ${txTab("rent", "Rent")}
   </div>`;
-  const areaTabs = d.allAreas.length > 1
-    ? `<div class="filter-tabs" style="background: transparent; padding: 0; gap: 0.375rem; flex-wrap: wrap;">
+  const areaTabs =
+    d.allAreas.length > 1
+      ? `<div class="filter-tabs" style="background: transparent; padding: 0; gap: 0.375rem; flex-wrap: wrap;">
         <a class="${!d.filterArea ? "active" : ""}" href="${filterHref(d.filterTransaction, "")}" style="background: ${!d.filterArea ? "var(--brand-soft)" : "var(--bg-alt)"}; padding: 0.3125rem 0.625rem; border-radius: 999px; font-size: 0.75rem;">All areas</a>
         ${d.allAreas
           .map(
@@ -2724,7 +2841,7 @@ function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null, 
           )
           .join("")}
       </div>`
-    : "";
+      : "";
   const searchBar = `<div class="section-head" style="margin-top: 0;">
     <div></div>
     <form method="GET" action="/dashboard/${slugEnc2}/listings" class="search-form">
@@ -2747,9 +2864,11 @@ function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null, 
         <div class="empty-state-title">No listings yet</div>
         <div class="empty-state-sub">Add your first listing so the bot has something to show leads.</div>
       </div>`;
-  const body = d.rows.length === 0
-    ? searchBar + empty
-    : searchBar + `<div class="card" style="padding: 0;">
+  const body =
+    d.rows.length === 0
+      ? searchBar + empty
+      : searchBar +
+        `<div class="card" style="padding: 0;">
         <table>
           <thead><tr>
             <th style="padding-left: 1rem;">Title</th><th>Area</th><th>Beds</th><th>Price</th><th>Type</th><th>Agent</th><th style="padding-right: 1rem;"></th>
@@ -2774,9 +2893,10 @@ function listingsHtml(d: ListingsListData, devMode: boolean, ok: string | null, 
           </tbody>
         </table>
       </div>`;
-  const headerActions = role === "admin"
-    ? `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/new">+ Add listing</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
-    : "";
+  const headerActions =
+    role === "admin"
+      ? `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/new">+ Add listing</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
+      : "";
   return opPageShell({
     brokerageName: d.brokerageName,
     slug: d.brokerageSlug,
@@ -2804,9 +2924,10 @@ function agentFormHtml(
 ): string {
   const slugEnc = encodeURIComponent(brok.slug);
   const isEdit = edit !== null;
-  const action = isEdit ? `/dashboard/${slugEnc}/agents/${edit.id}` : `/dashboard/${slugEnc}/agents`;
-  const langSelected = (lang: string) =>
-    edit ? edit.languages.includes(lang) : lang === "en";
+  const action = isEdit
+    ? `/dashboard/${slugEnc}/agents/${edit.id}`
+    : `/dashboard/${slugEnc}/agents`;
+  const langSelected = (lang: string) => (edit ? edit.languages.includes(lang) : lang === "en");
   const body = `
 ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
 <form method="POST" action="${action}" class="card">
@@ -2838,7 +2959,7 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
       <div class="hint">Cmd/Ctrl-click to multi-select</div>
     </div>
     <div class="field full">
-      <label class="check"><input type="checkbox" name="active" ${(!edit || edit.active) ? "checked" : ""}> Active (eligible for round-robin assignment)</label>
+      <label class="check"><input type="checkbox" name="active" ${!edit || edit.active ? "checked" : ""}> Active (eligible for round-robin assignment)</label>
     </div>
   </div>
   <div class="form-actions">
@@ -2874,7 +2995,9 @@ function listingFormHtml(
 ): string {
   const slugEnc = encodeURIComponent(brok.slug);
   const isEdit = edit !== null;
-  const action = isEdit ? `/dashboard/${slugEnc}/listings/${edit.id}` : `/dashboard/${slugEnc}/listings`;
+  const action = isEdit
+    ? `/dashboard/${slugEnc}/listings/${edit.id}`
+    : `/dashboard/${slugEnc}/listings`;
   const agentOpts = `<option value="">— unassigned —</option>${agents.map((a) => `<option value="${escapeHtml(a.id)}" ${edit?.agentId === a.id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}`;
   const sel = (val: string, target: string | undefined) => (target === val ? "selected" : "");
   const bedDefault = edit?.bedrooms ?? "2";
@@ -3084,6 +3207,39 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
       <label>Slack #admin channel ID</label>
       <input type="text" name="slack_admin_channel_id" value="${escapeHtml(d.slackAdminChannelId ?? "")}" placeholder="C0XXXXXXX">
       <div class="hint">PII deletion approvals + cost alerts.</div>
+    </div>
+  </div>
+
+  <h2 class="section">Portal lead ingestion (Bayut · Property Finder · Dubizzle)</h2>
+  <p class="hint" style="margin: -0.5rem 0 0.75rem;">
+    Forward portal lead emails to the address below. Every Bayut / PF / Dubizzle
+    lead email the broker forwards becomes a new lead in this dashboard within
+    ~30 seconds, and (if auto-message is on) the bot immediately WhatsApps the
+    lead with a "we saw your inquiry" intro. One pipe for all portals.
+  </p>
+  <div class="form-grid">
+    <div class="field full">
+      <label>Inbound email address</label>
+      ${(() => {
+        const slug = d.portalInboundSlug;
+        const dom = escapeHtml(d.portalInboundDomain);
+        if (slug) {
+          const addr = `leads-${escapeHtml(slug)}@${dom}`;
+          return `<input type="text" value="${addr}" readonly style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg-alt); cursor: text;" onclick="this.select()">
+          <div class="hint">Click to select. Have the broker set up a Gmail / Outlook auto-forward rule from their Bayut / PF / Dubizzle inbox to this address.</div>`;
+        }
+        return `<input type="text" value="(not yet provisioned — save settings to auto-provision)" readonly style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg-alt); color: var(--ink-soft); cursor: not-allowed;">
+        <div class="hint">When you save settings with the slug field empty, we auto-provision using the brokerage slug.</div>`;
+      })()}
+    </div>
+    <div class="field">
+      <label>Inbound slug (advanced)</label>
+      <input type="text" name="portal_inbound_slug" value="${escapeHtml(d.portalInboundSlug ?? "")}" placeholder="${escapeHtml(d.brokerageSlug)}" pattern="[a-z0-9][a-z0-9\\-]{1,62}[a-z0-9]">
+      <div class="hint">Lowercase letters, numbers, hyphens. Defaults to the brokerage slug. Changing this changes the inbound address — coordinate with broker before changing once provisioned.</div>
+    </div>
+    <div class="field">
+      <label class="check" style="margin-top: 1.5rem;"><input type="checkbox" name="portal_auto_message" ${d.portalAutoMessage ? "checked" : ""}> Auto-WhatsApp portal leads on arrival</label>
+      <div class="hint">Off = lead lands in dashboard, broker's agent decides whether to message. On = bot fires the intro template within 30s.</div>
     </div>
   </div>
 
@@ -3437,11 +3593,7 @@ async function updateOffPlan(
   }
 }
 
-async function deleteOffPlan(
-  db: Database,
-  brokerageId: string,
-  projectId: string,
-): Promise<void> {
+async function deleteOffPlan(db: Database, brokerageId: string, projectId: string): Promise<void> {
   // Best-effort PDF cleanup — keep the row delete the source of truth, log
   // (but don't fail) on storage errors. The stable object path means a
   // re-created project would just overwrite this anyway.
@@ -3506,9 +3658,11 @@ function offPlanListHtml(
         <div class="empty-state-title">No off-plan projects yet</div>
         <div class="empty-state-sub">Add a project + upload its brochure PDF so the bot can send it to off-plan leads.</div>
       </div>`;
-  const body = d.rows.length === 0
-    ? searchBar + empty
-    : searchBar + `<div class="card" style="padding: 0;">
+  const body =
+    d.rows.length === 0
+      ? searchBar + empty
+      : searchBar +
+        `<div class="card" style="padding: 0;">
         <table>
           <thead><tr>
             <th style="padding-left: 1rem;">Project</th>
@@ -3543,9 +3697,10 @@ function offPlanListHtml(
           </tbody>
         </table>
       </div>`;
-  const headerActions = role === "admin"
-    ? `<a class="btn-primary" href="/dashboard/${slugEnc}/off-plan/new">+ Add off-plan project</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
-    : "";
+  const headerActions =
+    role === "admin"
+      ? `<a class="btn-primary" href="/dashboard/${slugEnc}/off-plan/new">+ Add off-plan project</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
+      : "";
   return opPageShell({
     brokerageName: d.brokerageName,
     slug: d.brokerageSlug,
@@ -3573,7 +3728,9 @@ function offPlanFormHtml(
 ): string {
   const slugEnc = encodeURIComponent(brok.slug);
   const isEdit = edit !== null;
-  const action = isEdit ? `/dashboard/${slugEnc}/off-plan/${edit.id}` : `/dashboard/${slugEnc}/off-plan`;
+  const action = isEdit
+    ? `/dashboard/${slugEnc}/off-plan/${edit.id}`
+    : `/dashboard/${slugEnc}/off-plan`;
   const sel = (val: string, target: string | undefined) => (target === val ? "selected" : "");
   const statusDefault = edit?.status ?? "active";
   const body = `
@@ -3630,9 +3787,11 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
       <label>Brochure PDF</label>
       <input type="file" name="brochure" accept="application/pdf">
       <div class="hint">
-        ${edit?.brochureUrl
-          ? `Current: <a href="${escapeHtml(edit.brochureUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--brand);">📎 ${escapeHtml(edit.brochureFilename ?? "brochure.pdf")}</a> — uploading a new file replaces it.`
-          : "PDF up to 16MB. The bot sends this file to leads matching this project's criteria."}
+        ${
+          edit?.brochureUrl
+            ? `Current: <a href="${escapeHtml(edit.brochureUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--brand);">📎 ${escapeHtml(edit.brochureFilename ?? "brochure.pdf")}</a> — uploading a new file replaces it.`
+            : "PDF up to 16MB. The bot sends this file to leads matching this project's criteria."
+        }
       </div>
     </div>
     <div class="field full">
@@ -3644,11 +3803,13 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
   <div class="form-actions">
     <button type="submit" class="btn-primary">${isEdit ? "Save changes" : "Create off-plan project"}</button>
     <a href="/dashboard/${slugEnc}/off-plan" class="btn-secondary">Cancel</a>
-    ${isEdit
-      ? `<form method="POST" action="/dashboard/${slugEnc}/off-plan/${edit.id}/delete" style="display: inline; margin-left: auto;" onsubmit="return confirm('Delete &quot;${escapeHtml(edit.projectName).replace(/'/g, "&#39;")}&quot;? This removes the project + its PDF. Cannot be undone.');">
+    ${
+      isEdit
+        ? `<form method="POST" action="/dashboard/${slugEnc}/off-plan/${edit.id}/delete" style="display: inline; margin-left: auto;" onsubmit="return confirm('Delete &quot;${escapeHtml(edit.projectName).replace(/'/g, "&#39;")}&quot;? This removes the project + its PDF. Cannot be undone.');">
           <button type="submit" class="btn-secondary" style="color: var(--red); border-color: var(--red);">Delete</button>
         </form>`
-      : ""}
+        : ""
+    }
   </div>
 </form>`;
   return opPageShell({
@@ -3656,7 +3817,9 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
     slug: brok.slug,
     active: "off-plan",
     title: isEdit ? "Edit off-plan project" : "Add off-plan project",
-    crumb: isEdit ? `Inventory · Off-plan · Edit · ${edit.projectName}` : "Inventory · Off-plan · New",
+    crumb: isEdit
+      ? `Inventory · Off-plan · Edit · ${edit.projectName}`
+      : "Inventory · Off-plan · New",
     body,
     aiPaused: brok.aiPaused,
     devMode,
