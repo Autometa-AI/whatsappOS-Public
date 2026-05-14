@@ -76,11 +76,25 @@ export const brokerages = pgTable(
     googleCalendarId: text("google_calendar_id"),
     googleOauthRefreshToken: text("google_oauth_refresh_token"),
     googleOauthConnectedAt: timestamp("google_oauth_connected_at", { withTimezone: true }),
+    // Portal email-bridge — per-brokerage inbound slug used to receive
+    // forwarded Bayut/PF/Dubizzle lead emails at
+    // `leads-<slug>@<PORTAL_INBOUND_DOMAIN>`. Null = not yet provisioned.
+    // When a portal email arrives, we create a lead + (if portalAutoMessage)
+    // fire the WhatsApp intro template within ~30s.
+    portalInboundSlug: text("portal_inbound_slug"),
+    portalAutoMessage: boolean("portal_auto_message").default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
   },
   (t) => [
     check("brokerages_default_language_check", sql`${t.defaultLanguage} IN ('en','ar','hi')`),
     check("brokerages_consent_mode_check", sql`${t.consentMode} IN ('always','after_hours','off')`),
+    check(
+      "brokerages_portal_inbound_slug_format_check",
+      sql`${t.portalInboundSlug} IS NULL OR ${t.portalInboundSlug} ~ '^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$'`,
+    ),
+    uniqueIndex("brokerages_portal_inbound_slug_uniq")
+      .on(t.portalInboundSlug)
+      .where(sql`${t.portalInboundSlug} IS NOT NULL`),
   ],
 );
 
@@ -120,7 +134,9 @@ export const brokerageMembers = pgTable(
       .notNull()
       .references(() => brokerages.id, { onDelete: "cascade" }),
     userId: uuid("user_id").notNull(),
-    role: text("role", { enum: ["admin", "agent", "observer"] }).notNull().default("agent"),
+    role: text("role", { enum: ["admin", "agent", "observer"] })
+      .notNull()
+      .default("agent"),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (t) => ({
@@ -405,9 +421,10 @@ export const messages = pgTable(
     // Each action is { id, title, description? }. The /chat UI reads
     // this to render clickable buttons; clicks dispatch through the
     // agent loop exactly like a Twilio button tap (buttonPayload).
-    interactiveActions: jsonb("interactive_actions").$type<
-      Array<{ id: string; title: string; description?: string }>
-    >(),
+    interactiveActions:
+      jsonb("interactive_actions").$type<
+        Array<{ id: string; title: string; description?: string }>
+      >(),
     sentAt: timestamp("sent_at", { withTimezone: true }).default(sql`now()`),
   },
   (t) => [
@@ -455,7 +472,9 @@ export const offPlanProjects = pgTable(
     brochureFilename: text("brochure_filename"),
     status: text("status", {
       enum: ["active", "launching_soon", "sold_out", "paused"],
-    }).notNull().default("active"),
+    })
+      .notNull()
+      .default("active"),
     notes: text("notes"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`now()`),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`now()`),
@@ -736,5 +755,37 @@ export const auditLog = pgTable(
       "audit_log_event_type_check",
       sql`${t.eventType} IN ('pii_deletion_requested','pii_deletion_approved','pii_deletion_executed','ai_paused','ai_resumed','daily_spend_cap_hit','per_conversation_cap_hit','manual_db_edit','broker_setting_change','member_invited','member_role_changed','member_removed')`,
     ),
+  ],
+);
+
+// Portal email-bridge intake log. Every inbound email Postmark forwards us
+// lands here first — parsed or not — for idempotency, parse-failure
+// debugging, per-brokerage volume metrics, and broker-side troubleshooting.
+// See ARCHITECTURE.md § Portal lead ingestion (email-bridge).
+export const portalLeadIntakes = pgTable(
+  "portal_lead_intakes",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id").references(() => brokerages.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull().default("postmark"),
+    // Postmark MessageID (or other provider equivalent). Idempotency key.
+    providerMessageId: text("provider_message_id").notNull(),
+    // Carry PII; respect right-to-erasure flow.
+    fromAddress: text("from_address"),
+    toAddress: text("to_address"),
+    subject: text("subject"),
+    // bayut_portal | propertyfinder_portal | dubizzle_portal | portal_other
+    detectedSource: text("detected_source"),
+    // received | parsed | lead_created | parse_failed | duplicate
+    //         | rejected_unknown_brokerage | rejected_signature
+    status: text("status").notNull(),
+    parsedData: jsonb("parsed_data"),
+    leadId: uuid("lead_id").references(() => leads.id, { onDelete: "set null" }),
+    failureReason: text("failure_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+  },
+  (t) => [
+    uniqueIndex("portal_lead_intakes_provider_msg_uniq").on(t.provider, t.providerMessageId),
+    index("portal_lead_intakes_brokerage_recent_idx").on(t.brokerageId, sql`${t.createdAt} DESC`),
   ],
 );

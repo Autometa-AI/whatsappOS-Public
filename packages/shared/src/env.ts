@@ -102,6 +102,16 @@ const EnvSchema = z.object({
   OPENAI_EMBEDDING_MODEL: z.string().default("text-embedding-3-small"),
   OPENAI_WHISPER_MODEL: z.string().default("whisper-1"),
 
+  // Portal email-bridge (Postmark Inbound) — Phase 1 of broker-fit portal
+  // ingestion. Brokers auto-forward Bayut/PF/Dubizzle lead emails to a
+  // per-brokerage address on PORTAL_INBOUND_DOMAIN; Postmark POSTs them to
+  // /portal-inbound. Webhook is protected with HTTP basic auth (Postmark's
+  // recommended auth — see https://postmarkapp.com/developer/user-guide/inbound).
+  PORTAL_INBOUND_PROVIDER: z.enum(["postmark"]).default("postmark"),
+  POSTMARK_INBOUND_WEBHOOK_USER: z.string().min(1).optional(),
+  POSTMARK_INBOUND_WEBHOOK_PASS: z.string().min(1).optional(),
+  PORTAL_INBOUND_DOMAIN: z.string().default("in.autometa-ai.com"),
+
   // Test/dev knobs
   STRICT_ENV: BoolFromString.default("false"),
 });

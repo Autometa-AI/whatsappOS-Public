@@ -12,11 +12,12 @@ import { createDashboardMembersRoute } from "./routes/dashboard-members";
 import { createDemoTriggerRoute } from "./routes/demo-trigger";
 import { healthRoute } from "./routes/health";
 import { createLoginRoute } from "./routes/login";
-import { statusRoute } from "./routes/status";
 import { createOAuthGoogleRoute } from "./routes/oauth-google";
+import { createPortalInboundRoute } from "./routes/portal-inbound";
 import { createPwaRoute } from "./routes/pwa";
 import { createSlackActionRoute } from "./routes/slack-action";
 import { createSlackCommandsRoute } from "./routes/slack-commands";
+import { statusRoute } from "./routes/status";
 import { createTwilioInboundRoute } from "./routes/twilio-inbound";
 
 const env = getEnv();
@@ -47,8 +48,14 @@ function createInboundQueue(): Queue {
   return new Queue(QUEUE.inbound, { connection });
 }
 
-export function buildApp(opts: { inboundQueue?: Queue } = {}) {
+function createPortalInboundQueue(): Queue {
+  const connection = redisConnectionFromUrl(env.REDIS_URL);
+  return new Queue(QUEUE.portalInbound, { connection });
+}
+
+export function buildApp(opts: { inboundQueue?: Queue; portalInboundQueue?: Queue } = {}) {
   const inboundQueue = opts.inboundQueue ?? createInboundQueue();
+  const portalInboundQueue = opts.portalInboundQueue ?? createPortalInboundQueue();
   const db = createDb({ connectionString: env.DATABASE_URL, max: 4 });
 
   const app = new Hono();
@@ -64,6 +71,14 @@ export function buildApp(opts: { inboundQueue?: Queue } = {}) {
       db,
       log,
       inboundQueue,
+    }),
+  );
+  app.route(
+    "/",
+    createPortalInboundRoute({
+      db,
+      log,
+      portalInboundQueue,
     }),
   );
   app.route("/", createSlackActionRoute({ db, log }));
