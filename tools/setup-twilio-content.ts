@@ -176,13 +176,103 @@ const templates: ContentTemplate[] = [
           { id: "3br", item: "3 bedrooms" },
           { id: "4br", item: "4 bedrooms" },
           { id: "5br_plus", item: "5+ bedrooms" },
-          { id: "flexible_bedrooms", item: "Flexible / Multiple", description: "I'd consider a range" },
+          {
+            id: "flexible_bedrooms",
+            item: "Flexible / Multiple",
+            description: "I'd consider a range",
+          },
         ],
       },
     },
   },
   ...makeViewingDateTemplates(),
   ...makeViewingTimeTemplates(),
+  // ===========================================================================
+  // Operator-facing templates (Slack → WhatsApp transition, locked decision #8)
+  //
+  // These four cover the 4 notification flows that previously went to Slack:
+  //   agent_viewing_confirm    → AGENT receives, with Confirm/Suggest/Reject
+  //   lead_escalation_alert    → BROKER receives, with Open thread URL button
+  //   pii_deletion_approval    → ADMIN receives, with Approve/Hold buttons
+  //   broker_admin_alert       → BROKER receives, with Open dashboard URL
+  //
+  // Category: UTILITY (operational notifications to known contacts).
+  //
+  // Reassign action for viewing_confirm is intentionally NOT a button (Meta
+  // caps quick-reply at 3). It's a free-text fallback: agent texts
+  // "REASSIGN" → agent-actions.ts handles. Day 3 wires this.
+  // ===========================================================================
+  {
+    friendly_name: "agent_viewing_confirm",
+    language: "en",
+    variables: {
+      "1": "Ahmed", // lead name
+      "2": "Marina Promenade 2BR", // listing title
+      "3": "Dubai Marina", // area
+      "4": "Sat 31 May, 18:00 GST", // scheduled time (already formatted)
+      "5": "Sale", // transaction (Sale or Rent)
+      "6": "AED 3,500,000", // price (already formatted)
+    },
+    types: {
+      "twilio/quick-reply": {
+        body: "New viewing request.\n\nLead: {{1}}\nProperty: {{2}}, {{3}}\nWhen: {{4}}\n{{5}}: {{6}}",
+        actions: [
+          { id: "viewing_confirm", title: "Confirm" },
+          { id: "viewing_suggest_time", title: "Suggest new time" },
+          { id: "viewing_reject", title: "Reject" },
+        ],
+      },
+    },
+  },
+  {
+    friendly_name: "lead_escalation_alert",
+    language: "en",
+    variables: {
+      "1": "Ahmed", // lead name
+      "2": "+971501234567", // lead phone
+      "3": "negotiation", // reason
+      "4": "https://whatsapp-os.example.com/dashboard/dubai-sky-realty/leads/abc",
+    },
+    types: {
+      "twilio/call-to-action": {
+        body: "Lead needs you.\n\n{{1}} ({{2}})\nReason: {{3}}",
+        actions: [{ type: "URL", title: "Open thread", url: "{{4}}" }],
+      },
+    },
+  },
+  {
+    friendly_name: "pii_deletion_approval",
+    language: "en",
+    variables: {
+      "1": "Ahmed", // lead name
+      "2": "+971501234567", // lead phone
+      "3": "Please delete all my data per UAE PDPL request", // request excerpt
+    },
+    types: {
+      "twilio/quick-reply": {
+        body: 'PII deletion request.\n\nLead: {{1}} ({{2}})\nRequest: "{{3}}"\n\nApproving anonymizes phone+name and redacts every message body. Cannot be undone.',
+        actions: [
+          { id: "pii_approve", title: "Approve deletion" },
+          { id: "pii_hold", title: "Hold" },
+        ],
+      },
+    },
+  },
+  {
+    friendly_name: "broker_admin_alert",
+    language: "en",
+    variables: {
+      "1": "Cost spike", // alert title
+      "2": "Yesterday's Anthropic spend was $42.18, 4.1x the 7-day average ($10.34/day).", // alert body
+      "3": "https://whatsapp-os.example.com/dashboard/dubai-sky-realty", // dashboard URL
+    },
+    types: {
+      "twilio/call-to-action": {
+        body: "{{1}}\n\n{{2}}",
+        actions: [{ type: "URL", title: "Open dashboard", url: "{{3}}" }],
+      },
+    },
+  },
 ];
 
 /**
@@ -327,5 +417,7 @@ async function createContent(t: ContentTemplate): Promise<string> {
     console.log(`${envName}=${r.sid}`);
   }
   console.log("");
-  console.log(`Done. Created ${results.filter((r) => r.created).length}, reused ${results.filter((r) => !r.created).length}.`);
+  console.log(
+    `Done. Created ${results.filter((r) => r.created).length}, reused ${results.filter((r) => !r.created).length}.`,
+  );
 })();

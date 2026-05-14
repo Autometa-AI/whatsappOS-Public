@@ -55,6 +55,15 @@ const EnvSchema = z.object({
   TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_5: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_6: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_VIEWING_TIME_PICKER_7: z.string().startsWith("HX").optional(),
+  // Operator-facing templates for the Slack → WhatsApp transition (locked
+  // decision #8). Day 4 of the rip-out wires the WA branch of notifications.ts
+  // to send these via sendWhatsAppTwoPhase. Optional because pre-Meta-approval
+  // the SIDs don't exist yet; notifications.ts falls back to the audit-log
+  // gap path when an SID is missing.
+  TWILIO_CONTENT_SID_AGENT_VIEWING_CONFIRM: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_LEAD_ESCALATION_ALERT: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_PII_DELETION_APPROVAL: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_BROKER_ADMIN_ALERT: z.string().startsWith("HX").optional(),
 
   // Redis
   REDIS_URL: z.string().startsWith("rediss://"),
