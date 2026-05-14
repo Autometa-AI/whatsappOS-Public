@@ -1,5 +1,6 @@
 /**
- * Seeds Dubai Sky Realty demo data: 1 brokerage, 3 agents, 5 listings.
+ * Seeds Dubai Sky Realty demo data: 1 brokerage, 3 agents, 5 listings,
+ * 7 off-plan projects, 13 message templates.
  *
  * Idempotent: uses fixed UUIDs and ON CONFLICT DO NOTHING. Safe to re-run.
  *
@@ -12,7 +13,13 @@
  * with Sai and land in stage 2.
  */
 import { createDb, sql } from "@whatsappos/db";
-import { agents, brokerages, listings, messageTemplates } from "@whatsappos/db/schema";
+import {
+  agents,
+  brokerages,
+  listings,
+  messageTemplates,
+  offPlanProjects,
+} from "@whatsappos/db/schema";
 import { createLogger, getEnv } from "@whatsappos/shared";
 
 const env = getEnv();
@@ -30,6 +37,15 @@ const LISTING_IDS = {
   baharJbr: "00000000-0000-0000-0000-0000000001a3",
   downtown: "00000000-0000-0000-0000-0000000001a4",
   businessBay: "00000000-0000-0000-0000-0000000001a5",
+} as const;
+const OFF_PLAN_IDS = {
+  mag22: "00000000-0000-0000-0000-0000000002a1",
+  binghattiHills: "00000000-0000-0000-0000-0000000002a2",
+  sobhaOne: "00000000-0000-0000-0000-0000000002a3",
+  creekWaters: "00000000-0000-0000-0000-0000000002a4",
+  beachMansion: "00000000-0000-0000-0000-0000000002a5",
+  damacBay2: "00000000-0000-0000-0000-0000000002a6",
+  comoResidences: "00000000-0000-0000-0000-0000000002a7",
 } as const;
 
 async function main() {
@@ -203,6 +219,123 @@ async function main() {
     ])
     .onConflictDoNothing({ target: listings.id });
 
+  log.info("seeding 7 off-plan projects");
+  // Realistic-looking Dubai off-plan projects across budget tiers, developers,
+  // areas, and statuses. brochure_url/filename intentionally null — real
+  // brokerages upload actual developer PDFs via the dashboard admin UI.
+  // The bot's send_brochures tool already handles null brochure_url
+  // gracefully (returns reason: "brochure_url_missing").
+  await db
+    .insert(offPlanProjects)
+    .values([
+      {
+        id: OFF_PLAN_IDS.mag22,
+        brokerageId: BROKERAGE_ID,
+        projectName: "MAG 22",
+        developer: "MAG Lifestyle Developments",
+        area: "Meydan",
+        community: "Meydan One",
+        startingPriceAed: "950000",
+        bedroomOptions: "studio, 1BR, 2BR",
+        expectedCompletion: "2027-06-30",
+        paymentPlanSummary: "60/40 — 60% during construction, 40% on handover",
+        status: "active",
+        notes:
+          "Entry-level Meydan inventory; pulls in budget-conscious end-users and investors looking for sub-AED-1M ticket size.",
+      },
+      {
+        id: OFF_PLAN_IDS.binghattiHills,
+        brokerageId: BROKERAGE_ID,
+        projectName: "Binghatti Hills",
+        developer: "Binghatti Developers",
+        area: "Dubai Science Park",
+        community: "Dubai Science Park",
+        startingPriceAed: "750000",
+        bedroomOptions: "studio, 1BR, 2BR",
+        expectedCompletion: "2027-12-31",
+        paymentPlanSummary: "50/50 — 50% during construction, 50% on handover",
+        status: "launching_soon",
+        notes:
+          "Launch event upcoming; high investor demand expected at this price point. Reserve early.",
+      },
+      {
+        id: OFF_PLAN_IDS.sobhaOne,
+        brokerageId: BROKERAGE_ID,
+        projectName: "Sobha One",
+        developer: "Sobha Realty",
+        area: "Sobha Hartland",
+        community: "Mohammed Bin Rashid City",
+        startingPriceAed: "1600000",
+        bedroomOptions: "1BR, 2BR, 3BR, 4BR",
+        expectedCompletion: "2027-09-30",
+        paymentPlanSummary:
+          "60/40 post-handover — 60% during construction, 40% over 24 months post-handover",
+        status: "active",
+        notes:
+          "Golf course frontage. Sobha quality finish. Strong rental demand zone for handover.",
+      },
+      {
+        id: OFF_PLAN_IDS.creekWaters,
+        brokerageId: BROKERAGE_ID,
+        projectName: "Creek Waters",
+        developer: "Emaar Properties",
+        area: "Dubai Creek Harbour",
+        community: "Dubai Creek Harbour",
+        startingPriceAed: "1800000",
+        bedroomOptions: "1BR, 2BR, 3BR",
+        expectedCompletion: "2027-09-30",
+        paymentPlanSummary: "80/20 — 80% during construction, 20% on handover",
+        status: "active",
+        notes: "Direct creek views. Walking distance to Dubai Square. Emaar brand premium applies.",
+      },
+      {
+        id: OFF_PLAN_IDS.beachMansion,
+        brokerageId: BROKERAGE_ID,
+        projectName: "Beach Mansion at Emaar Beachfront",
+        developer: "Emaar Properties",
+        area: "Dubai Harbour",
+        community: "Emaar Beachfront",
+        startingPriceAed: "2800000",
+        bedroomOptions: "1BR, 2BR, 3BR, 4BR",
+        expectedCompletion: "2028-06-30",
+        paymentPlanSummary: "80/20 — 80% during construction, 20% on handover",
+        status: "active",
+        notes:
+          "Private beach access. Higher floors have unobstructed Palm + sea views. Strong holiday-rental yield post-handover.",
+      },
+      {
+        id: OFF_PLAN_IDS.damacBay2,
+        brokerageId: BROKERAGE_ID,
+        projectName: "Damac Bay 2 by Cavalli",
+        developer: "Damac Properties",
+        area: "Dubai Harbour",
+        community: "Dubai Harbour",
+        startingPriceAed: "3200000",
+        bedroomOptions: "1BR, 2BR, 3BR, 4BR, 5BR",
+        expectedCompletion: "2028-03-31",
+        paymentPlanSummary: "70/30 — 70% during construction, 30% on handover",
+        status: "active",
+        notes:
+          "Cavalli-branded interiors. Targets luxury investors who want a recognizable design label.",
+      },
+      {
+        id: OFF_PLAN_IDS.comoResidences,
+        brokerageId: BROKERAGE_ID,
+        projectName: "Como Residences",
+        developer: "Nakheel",
+        area: "Palm Jumeirah",
+        community: "Palm Jumeirah",
+        startingPriceAed: "25000000",
+        bedroomOptions: "4BR, 5BR, 6BR, 7BR",
+        expectedCompletion: "2028-12-31",
+        paymentPlanSummary: "60/40 — 60% during construction, 40% on handover",
+        status: "active",
+        notes:
+          "Ultra-luxury full-floor residences on Palm Jumeirah. Trophy asset segment. Discreet HNW buyers only.",
+      },
+    ])
+    .onConflictDoNothing({ target: offPlanProjects.id });
+
   log.info("seeding 13 message templates with PLACEHOLDER copy");
   // PLACEHOLDER copy — Sai will replace with real wording via SQL update.
   // The keys come from product-design.md §3.
@@ -297,15 +430,27 @@ async function main() {
     .from(messageTemplates)
     .where(sql`${messageTemplates.brokerageId} = ${BROKERAGE_ID}`);
 
+  const [{ count: offPlanCount }] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(offPlanProjects)
+    .where(sql`${offPlanProjects.brokerageId} = ${BROKERAGE_ID}`);
+
   log.info("seed complete", {
     brokerages: brokerageCount,
     agents: agentCount,
     listings: listingCount,
     templates: templateCount,
+    offPlanProjects: offPlanCount,
   });
 
   process.exit(
-    brokerageCount === 1 && agentCount === 3 && listingCount === 5 && templateCount >= 13 ? 0 : 1,
+    brokerageCount === 1 &&
+      agentCount === 3 &&
+      listingCount === 5 &&
+      templateCount >= 13 &&
+      offPlanCount >= 7
+      ? 0
+      : 1,
   );
 }
 

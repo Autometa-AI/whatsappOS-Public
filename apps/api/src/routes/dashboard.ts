@@ -40,6 +40,7 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
   route.post("/dashboard/:slug/off-plan/:id/delete", requireRole("admin"));
   route.get("/dashboard/:slug/settings", requireRole("admin"));
   route.post("/dashboard/:slug/settings", requireRole("admin"));
+  route.get("/dashboard/:slug/activity", requireRole("admin"));
 
   route.get("/dashboard/:slug", async (c) => {
     const user = c.get("user");
@@ -230,6 +231,18 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     const data = await loadEscalations(deps.db, slug);
     if (!data) return c.html(notFoundPage(slug), 404);
     return c.html(escalationsHtml(data, isDevMode(c.req.raw), c.get("user").role));
+  });
+
+  // Admin Activity page — surfaces every privilege-elevated action that has
+  // been written to `audit_log` (PII deletion, AI pause/resume, cost cap
+  // hits, member invites + role changes, broker setting changes). Read-only;
+  // filter by event_type via ?event=…
+  route.get("/dashboard/:slug/activity", async (c) => {
+    const slug = c.req.param("slug");
+    const event = (c.req.query("event") ?? "").trim();
+    const data = await loadActivity(deps.db, slug, event);
+    if (!data) return c.html(notFoundPage(slug), 404);
+    return c.html(activityHtml(data, isDevMode(c.req.raw), c.get("user").role));
   });
 
   // Lead detail — profile, chat history, viewings.
@@ -1581,7 +1594,8 @@ function renderSidebar(
     ${isAdmin ? link("members", "Members", "⚇", `/dashboard/${slugEnc}/members`) : ""}
 
     ${isAdmin ? `<div class="side-nav-section">Configuration</div>
-    ${link("settings", "Settings", "⚙", `/dashboard/${slugEnc}/settings`)}` : ""}
+    ${link("settings", "Settings", "⚙", `/dashboard/${slugEnc}/settings`)}
+    ${link("activity", "Activity log", "▤", `/dashboard/${slugEnc}/activity`)}` : ""}
   </nav>
 
   <div class="sidebar-footer">
@@ -1921,6 +1935,179 @@ function escalationsHtml(d: EscalationsData, devMode: boolean, role: Role = "adm
     aiPaused: d.aiPaused,
     devMode,
     returnPath: `/dashboard/${encodeURIComponent(d.brokerageSlug)}/escalations`,
+    role,
+  });
+}
+
+// ----------------------------------------------------------------------------
+// Activity log (admin-only audit_log surface)
+// ----------------------------------------------------------------------------
+const AUDIT_EVENT_TYPES = [
+  "pii_deletion_requested",
+  "pii_deletion_approved",
+  "pii_deletion_executed",
+  "ai_paused",
+  "ai_resumed",
+  "daily_spend_cap_hit",
+  "per_conversation_cap_hit",
+  "manual_db_edit",
+  "broker_setting_change",
+  "member_invited",
+  "member_role_changed",
+  "member_removed",
+] as const;
+
+interface ActivityData {
+  brokerageName: string;
+  brokerageSlug: string;
+  aiPaused: boolean;
+  selectedEvent: string;
+  totalCount: number;
+  rows: Array<{
+    id: string;
+    eventType: string;
+    actor: string | null;
+    targetLeadId: string | null;
+    targetConversationId: string | null;
+    metadata: unknown;
+    createdAt: string | null;
+  }>;
+}
+
+async function loadActivity(
+  db: Database,
+  slug: string,
+  event: string,
+): Promise<ActivityData | null> {
+  const brok = (await db.execute<{ id: string; name: string; ai_paused: boolean }>(
+    sql`SELECT id, name, ai_paused FROM brokerages WHERE slug = ${slug} LIMIT 1`,
+  )) as unknown as Array<{ id: string; name: string; ai_paused: boolean }>;
+  if (!brok[0]) return null;
+
+  const validEvent = (AUDIT_EVENT_TYPES as readonly string[]).includes(event) ? event : "";
+
+  const rows = (await db.execute<{
+    id: string;
+    event_type: string;
+    actor: string | null;
+    target_lead_id: string | null;
+    target_conversation_id: string | null;
+    metadata: unknown;
+    created_at: string | null;
+  }>(
+    validEvent
+      ? sql`SELECT id, event_type, actor, target_lead_id::text, target_conversation_id::text,
+                   metadata, created_at::text
+              FROM audit_log
+             WHERE brokerage_id = ${brok[0].id}
+               AND event_type = ${validEvent}
+             ORDER BY created_at DESC NULLS LAST
+             LIMIT 200`
+      : sql`SELECT id, event_type, actor, target_lead_id::text, target_conversation_id::text,
+                   metadata, created_at::text
+              FROM audit_log
+             WHERE brokerage_id = ${brok[0].id}
+             ORDER BY created_at DESC NULLS LAST
+             LIMIT 200`,
+  )) as unknown as Array<Record<string, unknown>>;
+
+  const total = (await db.execute<{ count: number }>(
+    validEvent
+      ? sql`SELECT COUNT(*)::int AS count FROM audit_log
+             WHERE brokerage_id = ${brok[0].id} AND event_type = ${validEvent}`
+      : sql`SELECT COUNT(*)::int AS count FROM audit_log WHERE brokerage_id = ${brok[0].id}`,
+  )) as unknown as Array<{ count: number }>;
+
+  return {
+    brokerageName: String(brok[0].name),
+    brokerageSlug: slug,
+    aiPaused: Boolean(brok[0].ai_paused),
+    selectedEvent: validEvent,
+    totalCount: Number(total[0]?.count ?? 0),
+    rows: rows.map((r) => ({
+      id: String(r.id),
+      eventType: String(r.event_type),
+      actor: (r.actor as string | null) ?? null,
+      targetLeadId: (r.target_lead_id as string | null) ?? null,
+      targetConversationId: (r.target_conversation_id as string | null) ?? null,
+      metadata: r.metadata ?? null,
+      createdAt: (r.created_at as string | null) ?? null,
+    })),
+  };
+}
+
+function eventPillClass(eventType: string): string {
+  if (eventType.startsWith("pii_")) return "pill-escalated";
+  if (eventType === "ai_paused" || eventType.endsWith("_cap_hit")) return "pill-escalated";
+  if (eventType === "ai_resumed") return "pill-qualified";
+  if (eventType.startsWith("member_")) return "pill-qualified";
+  return "";
+}
+
+function eventLabel(eventType: string): string {
+  return eventType
+    .split("_")
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+function activityHtml(d: ActivityData, devMode: boolean, role: Role = "admin"): string {
+  const slugEnc = encodeURIComponent(d.brokerageSlug);
+  const filterTabs = `<div class="filter-tabs">
+    <a class="${d.selectedEvent === "" ? "active" : ""}" href="/dashboard/${slugEnc}/activity">All (${d.totalCount}${d.selectedEvent ? "+" : ""})</a>
+    ${AUDIT_EVENT_TYPES.map(
+      (e) =>
+        `<a class="${d.selectedEvent === e ? "active" : ""}" href="/dashboard/${slugEnc}/activity?event=${e}">${escapeHtml(eventLabel(e))}</a>`,
+    ).join("")}
+  </div>`;
+
+  const list =
+    d.rows.length === 0
+      ? `<div class="empty-state">
+          <div class="empty-state-glyph">▤</div>
+          <div class="empty-state-title">${d.selectedEvent ? `No "${escapeHtml(eventLabel(d.selectedEvent))}" events yet` : "No activity yet"}</div>
+          <div class="empty-state-sub">${d.selectedEvent ? `<a href="/dashboard/${slugEnc}/activity">Show all events</a>` : "Privilege-elevated actions (PII deletions, AI pause/resume, cap hits, member changes, setting edits) will appear here as they happen."}</div>
+        </div>`
+      : d.rows
+          .map((r) => {
+            const when = friendlyDate(r.createdAt);
+            const meta =
+              r.metadata && typeof r.metadata === "object"
+                ? `<details style="margin-top: 0.5rem;"><summary style="cursor: pointer; font-size: 0.75rem; color: var(--muted);">metadata</summary><pre style="background: var(--bg-alt); padding: 0.5rem; border-radius: 4px; font-size: 0.75rem; overflow-x: auto; margin: 0.25rem 0 0;">${escapeHtml(JSON.stringify(r.metadata, null, 2))}</pre></details>`
+                : "";
+            const target =
+              r.targetLeadId || r.targetConversationId
+                ? `<div style="font-size: 0.75rem; color: var(--muted); margin-top: 0.25rem;">${r.targetLeadId ? `lead: <code>${escapeHtml(r.targetLeadId.slice(0, 8))}…</code>` : ""}${r.targetLeadId && r.targetConversationId ? " · " : ""}${r.targetConversationId ? `conversation: <code>${escapeHtml(r.targetConversationId.slice(0, 8))}…</code>` : ""}</div>`
+                : "";
+            return `<div class="card" style="margin-bottom: 0.5rem;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+                <div>
+                  <span class="pill ${eventPillClass(r.eventType)}">${escapeHtml(eventLabel(r.eventType))}</span>
+                  ${r.actor ? `<span style="font-size: 0.8125rem; color: var(--muted); margin-left: 0.5rem;">by <b>${escapeHtml(r.actor)}</b></span>` : ""}
+                </div>
+                <div style="font-size: 0.75rem; color: var(--muted); white-space: nowrap;">${when}</div>
+              </div>
+              ${target}
+              ${meta}
+            </div>`;
+          })
+          .join("");
+
+  const body = `
+    ${filterTabs}
+    <p style="font-size: 0.8125rem; color: var(--muted); margin: 0 0 1rem;">Most-recent 200 events shown. Audit log is append-only.</p>
+    ${list}
+  `;
+
+  return opPageShell({
+    brokerageName: d.brokerageName,
+    slug: d.brokerageSlug,
+    active: "activity",
+    title: `Activity log${d.selectedEvent ? ` — ${eventLabel(d.selectedEvent)}` : ""}`,
+    body,
+    aiPaused: d.aiPaused,
+    devMode,
+    returnPath: `/dashboard/${slugEnc}/activity${d.selectedEvent ? `?event=${d.selectedEvent}` : ""}`,
     role,
   });
 }
