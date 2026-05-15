@@ -1,15 +1,18 @@
 import { type Database, brokerages, sql } from "@whatsappos/db";
-import { type Logger, getEnv } from "@whatsappos/shared";
+import { type Logger, decryptSecretAllowLegacy, getEnv } from "@whatsappos/shared";
 import { google } from "googleapis";
 
 /**
  * Google Calendar OAuth + free/busy lookup for the brokerage's viewings
  * calendar. The brokerage admin authorizes once via /oauth/google/start;
  * we store the refresh token in `brokerages.google_oauth_refresh_token`
- * and use it on every viewing booking to compute real available slots.
+ * (AES-256-GCM encrypted at rest) and use it on every viewing booking to
+ * compute real available slots.
  *
- * Pilot 1 stores the refresh token in plain text. Pre-pilot-2: encrypt at
- * column level (Supabase Vault or app-side libsodium).
+ * Encryption: tokens written by /oauth/google/callback are prefixed with
+ * "v1:". Legacy rows from pilot-1 (pre-encryption) are decoded via
+ * decryptSecretAllowLegacy() with a one-time warning so the calendar
+ * keeps working until tools/encrypt-oauth-tokens.ts has been run.
  */
 
 export const GOOGLE_OAUTH_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
@@ -117,8 +120,26 @@ export async function getFreeSlots(
   if (!b?.googleCalendarId) return { connected: false, reason: "no_calendar" };
   if (!b.googleOauthRefreshToken) return { connected: false, reason: "no_refresh_token" };
 
+  let refreshTokenPlain: string;
+  try {
+    const { value, wasLegacy } = decryptSecretAllowLegacy(b.googleOauthRefreshToken);
+    refreshTokenPlain = value;
+    if (wasLegacy) {
+      args.log?.warn("google calendar: legacy plaintext refresh token in DB", {
+        brokerage_id: args.brokerageId,
+        remediation: "run tools/encrypt-oauth-tokens.ts to migrate the row",
+      });
+    }
+  } catch (err) {
+    args.log?.error("google calendar: refresh token decrypt failed", {
+      brokerage_id: args.brokerageId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return { connected: false, reason: "no_refresh_token" };
+  }
+
   const client = newOauthClient();
-  client.setCredentials({ refresh_token: b.googleOauthRefreshToken });
+  client.setCredentials({ refresh_token: refreshTokenPlain });
   const calendar = google.calendar({ version: "v3", auth: client });
 
   const now = args.fromDate ?? new Date();

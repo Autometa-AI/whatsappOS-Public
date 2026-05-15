@@ -90,6 +90,13 @@ const EnvSchema = z.object({
   GOOGLE_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
   GOOGLE_OAUTH_REDIRECT_URI: z.string().url().optional(),
 
+  // Symmetric AES-256-GCM key for column-level encryption of secrets at rest
+  // (currently the Google OAuth refresh token). 32 random bytes, base64.
+  // Generate: node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))'
+  // Required in production; optional in dev/test so unit tests can run
+  // without a configured key (the crypto module throws on use, not on load).
+  OAUTH_ENCRYPTION_KEY: z.string().min(1).optional(),
+
   // Observability
   SENTRY_DSN: z.string().url().optional(),
   LOGFIRE_TOKEN: z.string().min(1).optional(),

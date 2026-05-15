@@ -1,5 +1,5 @@
 import { type Database, brokerages, sql } from "@whatsappos/db";
-import { type Logger, getEnv } from "@whatsappos/shared";
+import { type Logger, encryptSecret, getEnv } from "@whatsappos/shared";
 import { buildAuthUrl, exchangeCodeForTokens } from "@whatsappos/worker/lib/google-calendar";
 import { Hono } from "hono";
 
@@ -17,8 +17,9 @@ export interface OAuthGoogleRouteDeps {
  *        → exchanges the code for a refresh token, persists it on the
  *          brokerages row, redirects back to /dashboard/<slug>.
  *
- * Pilot 1 stores the refresh token in plain text. Pre-pilot-2 we wrap with
- * column-level encryption (Supabase Vault / app-side libsodium).
+ * The refresh token is encrypted at rest with AES-256-GCM via
+ * encryptSecret() before being persisted (OAUTH_ENCRYPTION_KEY env var).
+ * Reads happen in apps/worker/src/lib/google-calendar.ts.
  */
 export function createOAuthGoogleRoute(deps: OAuthGoogleRouteDeps): Hono {
   const env = getEnv();
@@ -68,10 +69,25 @@ export function createOAuthGoogleRoute(deps: OAuthGoogleRouteDeps): Hono {
       );
     }
 
+    let encryptedToken: string;
+    try {
+      encryptedToken = encryptSecret(tokens.refreshToken);
+    } catch (err) {
+      deps.log.error("oauth google encrypt failed", {
+        err: err instanceof Error ? err.message : String(err),
+      });
+      return c.html(
+        callbackErrorHtml(
+          "Server is missing OAUTH_ENCRYPTION_KEY. Ask the operator to set it before retrying.",
+        ),
+        500,
+      );
+    }
+
     const result = await deps.db
       .update(brokerages)
       .set({
-        googleOauthRefreshToken: tokens.refreshToken,
+        googleOauthRefreshToken: encryptedToken,
         googleOauthConnectedAt: new Date(),
       })
       .where(sql`${brokerages.slug} = ${state}`)
