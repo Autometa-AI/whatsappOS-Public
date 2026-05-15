@@ -18,15 +18,36 @@ export interface ChatRouteDeps {
  *   POST /chat/:phone/send     — insert inbound + run agent inline + redirect
  *   POST /chat/:phone/reset    — wipe the lead so the next message starts fresh
  *
+ * Access gate: every route in this file is wrapped by a 404 guard that
+ * checks `CHAT_DEV_MODE=1` at request time. Production deployments leave
+ * the env var unset, which causes the routes to return 404 (not even
+ * acknowledging they exist). Local dev/QA opts in by exporting the var.
+ *
  * The "outbound" the agent produces still flows through sendWhatsAppTwoPhase,
  * so the messages row gets written exactly as in production. We just don't
- * actually call Twilio: the route uses an env knob CHAT_DEV_MODE to skip
- * the API call. (Production runs without that flag, so the chat UI has no
- * effect on real Twilio traffic.)
+ * actually call Twilio — the same CHAT_DEV_MODE flag tells lib/twilio.ts to
+ * skip the API call.
  */
 export function createChatRoute(deps: ChatRouteDeps): Hono {
   const env = getEnv();
   const route = new Hono();
+
+  // 404 guard: if CHAT_DEV_MODE !== "1" at boot the entire /chat surface
+  // is hidden. This is intentional — the chat UI is a dev tool that talks
+  // to the real agent loop. Leaving it open in production lets anyone with
+  // the URL impersonate a lead, burn Anthropic spend, and write to the DB.
+  //
+  // We capture the flag ONCE here (not at request time) because the /send
+  // handler temporarily sets process.env.CHAT_DEV_MODE inside the request
+  // to flip lib/twilio.ts into dry-run mode. Reading process.env per-
+  // request would race with that mutation.
+  const chatRoutesEnabled = process.env.CHAT_DEV_MODE === "1";
+  route.use("*", async (c, next) => {
+    if (!chatRoutesEnabled) {
+      return c.notFound();
+    }
+    await next();
+  });
 
   route.get("/chat", async (c) => {
     const rows = (await deps.db.execute<{
