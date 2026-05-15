@@ -506,6 +506,11 @@ interface SettingsData {
   portalInboundSlug: string | null;
   portalAutoMessage: boolean;
   portalInboundDomain: string;
+  // Notification routing per locked design decision #8 (Slack → WhatsApp
+  // transition). Controls where the 4 operator notification flows go:
+  // viewing-confirm DMs to agents, lead escalation alerts, PII deletion
+  // approvals, broker admin alerts.
+  notificationChannel: "slack" | "whatsapp" | "both" | "none";
 }
 
 async function loadSettings(db: Database, slug: string): Promise<SettingsData | null> {
@@ -518,7 +523,8 @@ async function loadSettings(db: Database, slug: string): Promise<SettingsData | 
                cost_alert_threshold_multiplier::text,
                agent_confirmation_timeout_minutes_business,
                agent_confirmation_timeout_minutes_after_hours,
-               portal_inbound_slug, portal_auto_message
+               portal_inbound_slug, portal_auto_message,
+               notification_channel
         FROM brokerages WHERE slug = ${slug} LIMIT 1`,
   )) as unknown as Array<Record<string, unknown>>;
   const r = rows[0];
@@ -552,6 +558,11 @@ async function loadSettings(db: Database, slug: string): Promise<SettingsData | 
     portalInboundSlug: (r.portal_inbound_slug as string | null) ?? null,
     portalAutoMessage: Boolean(r.portal_auto_message ?? true),
     portalInboundDomain: getEnv().PORTAL_INBOUND_DOMAIN,
+    notificationChannel: String(r.notification_channel ?? "whatsapp") as
+      | "slack"
+      | "whatsapp"
+      | "both"
+      | "none",
   };
 }
 
@@ -594,12 +605,15 @@ async function updateSettings(
     .toLowerCase();
   const portalAutoMessage =
     form.get("portal_auto_message") === "on" || form.get("portal_auto_message") === "1";
+  const notificationChannel = String(form.get("notification_channel") ?? "whatsapp").trim();
 
   if (!/^\d{2}:\d{2}$/.test(businessHoursStart) || !/^\d{2}:\d{2}$/.test(businessHoursEnd))
     return "Business hours must be in HH:MM format.";
   if (!["en", "ar", "hi"].includes(defaultLanguage))
     return "Default language must be en, ar, or hi.";
   if (!["always", "after_hours", "off"].includes(consentMode)) return "Invalid consent mode.";
+  if (!["slack", "whatsapp", "both", "none"].includes(notificationChannel))
+    return "Notification channel must be slack, whatsapp, both, or none.";
   const dailyCap = Number(dailyCapRaw);
   const hourlyCap = Number(hourlyCapRaw);
   const alertMult = Number(alertMultRaw);
@@ -654,7 +668,8 @@ async function updateSettings(
               agent_confirmation_timeout_minutes_business = ${agentTimeoutBusiness},
               agent_confirmation_timeout_minutes_after_hours = ${agentTimeoutAfterHours},
               portal_inbound_slug = ${portalInboundSlugForUpdate},
-              portal_auto_message = ${portalAutoMessage}
+              portal_auto_message = ${portalAutoMessage},
+              notification_channel = ${notificationChannel}
           WHERE id = ${brokerageId}::uuid`,
     );
     return null;
@@ -3207,6 +3222,34 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
       <label>Slack #admin channel ID</label>
       <input type="text" name="slack_admin_channel_id" value="${escapeHtml(d.slackAdminChannelId ?? "")}" placeholder="C0XXXXXXX">
       <div class="hint">PII deletion approvals + cost alerts.</div>
+    </div>
+  </div>
+
+  <h2 class="section">Operator notifications (where Slack alerts &amp; viewing-confirm DMs go)</h2>
+  <p class="hint" style="margin: -0.5rem 0 0.75rem;">
+    Routes the 4 operator notification flows: viewing-confirm DMs to agents,
+    lead escalation alerts, PII deletion approvals, broker admin alerts.
+    WhatsApp is the new default per design decision #8 (Dubai brokers live in
+    WhatsApp, not Slack). Existing brokerages stayed on <code>slack</code> after
+    the migration; flip to <code>whatsapp</code> once the broker confirms
+    they're ready, or use <code>both</code> for a transition window.
+  </p>
+  <div class="form-grid">
+    <div class="field">
+      <label>Notification channel</label>
+      <select name="notification_channel">
+        <option value="slack" ${sel("slack", d.notificationChannel)}>Slack only</option>
+        <option value="whatsapp" ${sel("whatsapp", d.notificationChannel)}>WhatsApp only</option>
+        <option value="both" ${sel("both", d.notificationChannel)}>Both (transition mode)</option>
+        <option value="none" ${sel("none", d.notificationChannel)}>None (test envs)</option>
+      </select>
+      <div class="hint">
+        WhatsApp routes to the broker's phone for admin alerts and to each
+        agent's phone for viewing-confirm DMs. Requires Twilio Content templates
+        to be Meta-approved &mdash; check Sentry / audit log for
+        <code>wa_template_sid_missing</code> warnings if WA messages aren't
+        firing.
+      </div>
     </div>
   </div>
 
