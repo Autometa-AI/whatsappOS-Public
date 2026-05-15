@@ -83,6 +83,13 @@ export const brokerages = pgTable(
     // fire the WhatsApp intro template within ~30s.
     portalInboundSlug: text("portal_inbound_slug"),
     portalAutoMessage: boolean("portal_auto_message").default(true),
+    // Mortgage advisor handoff (SHOULD broker-fit gap). 40-50% of Dubai
+    // buyers finance; this is the broker's referral-fee revenue stream
+    // for them. All three nullable — brokerages without a partner just
+    // don't get the bot offering the handoff.
+    mortgagePartnerName: text("mortgage_partner_name"),
+    mortgagePartnerPhone: text("mortgage_partner_phone"),
+    mortgagePartnerIntro: text("mortgage_partner_intro"),
     // Per-brokerage notification channel. Front door for the Slack →
     // WhatsApp transition (locked decision #8, 2026-05-15). Existing
     // brokerages stay on 'slack' to preserve current behavior; new
@@ -843,6 +850,7 @@ export const auditLog = pgTable(
         "member_invited",
         "member_role_changed",
         "member_removed",
+        "mortgage_handoff",
       ],
     }).notNull(),
     actor: text("actor"),
@@ -861,7 +869,7 @@ export const auditLog = pgTable(
     index("audit_log_event_idx").on(t.brokerageId, t.eventType, sql`${t.createdAt} DESC`),
     check(
       "audit_log_event_type_check",
-      sql`${t.eventType} IN ('pii_deletion_requested','pii_deletion_approved','pii_deletion_executed','ai_paused','ai_resumed','daily_spend_cap_hit','per_conversation_cap_hit','manual_db_edit','broker_setting_change','member_invited','member_role_changed','member_removed')`,
+      sql`${t.eventType} IN ('pii_deletion_requested','pii_deletion_approved','pii_deletion_executed','ai_paused','ai_resumed','daily_spend_cap_hit','per_conversation_cap_hit','manual_db_edit','broker_setting_change','member_invited','member_role_changed','member_removed','mortgage_handoff')`,
     ),
   ],
 );

@@ -213,6 +213,22 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
     },
   },
   {
+    name: "escalate_to_mortgage_advisor",
+    description:
+      "BUY-READY FLOW with financing='mortgage' or 'both'. Hand the lead off to the brokerage's mortgage advisor partner for pre-approval guidance + rate shopping. The brokerage earns a referral fee that they currently lose when leads go shop mortgages on their own.\n\nWhen to call:\n  - The lead has been qualified (mark_qualified called) AND financing is 'mortgage' or 'both'\n  - The lead asks about mortgages, rates, pre-approval, eligibility, EMI, salary multiples, or any specific mortgage question (do NOT try to answer these from your own knowledge — escalate)\n  - Call AT MOST ONCE per conversation. If you've already called this and the lead asks another mortgage question, just say 'I've passed your details to <name> — they'll be in touch shortly.'\n\nWhen NOT to call:\n  - The brokerage hasn't configured a mortgage partner (the tool returns { error: 'no_mortgage_partner' } in that case — fall back to escalate_to_human with reason='out_of_scope')\n  - The lead chose financing='cash' (no mortgage needed)\n\nThe tool: writes a mortgage_handoff audit log entry, fires a Slack/WA notification to the broker (so they can intro the lead to their mortgage partner), and returns the partner's name + phone so you can include them in your follow-up message to the lead.",
+    input_schema: {
+      type: "object",
+      properties: {
+        summary: {
+          type: "string",
+          description:
+            "One-sentence summary for the broker: lead's mortgage scenario (e.g., 'Lead pre-qualified for AED 3M Marina Promenade purchase, wants mortgage pre-approval discussion').",
+        },
+      },
+      required: ["summary"],
+    },
+  },
+  {
     name: "schedule_followup",
     description:
       "Schedule a re-engagement message for later. Use when the lead has gone quiet but said something that suggests they'll be back (e.g., 'let me check with my partner'). Never schedule more than one follow-up per 24 hours.",

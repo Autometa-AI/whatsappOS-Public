@@ -582,6 +582,88 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     };
   },
 
+  escalate_to_mortgage_advisor: async (input, ctx) => {
+    const { summary } = input as { summary?: string };
+    if (!summary) return { error: "summary_required" };
+
+    // Pull this brokerage's mortgage partner config + lead context.
+    const brokRows = await ctx.db
+      .select({
+        mortgagePartnerName: brokerages.mortgagePartnerName,
+        mortgagePartnerPhone: brokerages.mortgagePartnerPhone,
+        mortgagePartnerIntro: brokerages.mortgagePartnerIntro,
+      })
+      .from(brokerages)
+      .where(sql`${brokerages.id} = ${ctx.agentContext.brokerageId}`)
+      .limit(1);
+    const brok = brokRows[0];
+    if (!brok?.mortgagePartnerName || !brok.mortgagePartnerPhone) {
+      // Brokerage hasn't configured a partner. Bot should fall back to
+      // escalate_to_human(reason='out_of_scope') per the tool's docstring.
+      return { error: "no_mortgage_partner" };
+    }
+
+    const leadRows = await ctx.db
+      .select({ name: leads.name, phone: leads.phone, budgetMax: leads.budgetMax })
+      .from(leads)
+      .where(sql`${leads.id} = ${ctx.agentContext.leadId}`)
+      .limit(1);
+    const lead = leadRows[0];
+
+    // Audit-log the handoff. Same pattern as PII deletion / cap-hit:
+    // event_type 'mortgage_handoff' (added in migration 0011 + Drizzle
+    // enum). Metadata carries lead phone + budget + summary so the
+    // broker can find the lead in the dashboard.
+    try {
+      await ctx.db.execute(
+        sql`INSERT INTO audit_log
+              (brokerage_id, event_type, actor, target_lead_id, target_conversation_id, metadata)
+            VALUES (
+              ${ctx.agentContext.brokerageId}::uuid,
+              'mortgage_handoff',
+              'system:agent',
+              ${ctx.agentContext.leadId}::uuid,
+              ${ctx.agentContext.conversationId}::uuid,
+              jsonb_build_object(
+                'lead_name', ${lead?.name ?? null},
+                'lead_phone', ${lead?.phone ?? null},
+                'budget_max', ${lead?.budgetMax ?? null},
+                'summary', ${summary},
+                'partner_name', ${brok.mortgagePartnerName},
+                'partner_phone', ${brok.mortgagePartnerPhone}
+              )
+            )`,
+      );
+    } catch {
+      // audit-log failure must not break the handoff path
+    }
+
+    // Notify the broker via the existing notifications.ts abstraction.
+    // Reuses notifyOperationalAlert (text + URL → admin destination)
+    // since this is a fire-and-forget signal that a lead is being routed
+    // to a partner. The broker can then intro the lead manually.
+    const routing = await resolveBrokerageRouting(ctx.db, ctx.agentContext.brokerageId);
+    if (routing) {
+      try {
+        await notifyOperationalAlert({
+          db: ctx.db,
+          routing,
+          destination: "admin",
+          text: `Mortgage handoff\n\nLead: ${lead?.name ?? "Anonymous"} (${lead?.phone ?? "?"})\nReferred to: ${brok.mortgagePartnerName} (${brok.mortgagePartnerPhone})\n\n${summary}`,
+        });
+      } catch {
+        // notification failure must not block the AI's reply to the lead
+      }
+    }
+
+    return {
+      handed_off: true,
+      partner_name: brok.mortgagePartnerName,
+      partner_phone: brok.mortgagePartnerPhone,
+      partner_intro: brok.mortgagePartnerIntro ?? null,
+    };
+  },
+
   propose_viewing_slots: async (input, ctx) => {
     const { days_ahead } = (input ?? {}) as { days_ahead?: number };
     try {

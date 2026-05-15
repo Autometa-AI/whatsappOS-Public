@@ -618,6 +618,12 @@ interface SettingsData {
   // viewing-confirm DMs to agents, lead escalation alerts, PII deletion
   // approvals, broker admin alerts.
   notificationChannel: "slack" | "whatsapp" | "both" | "none";
+  // Mortgage advisor handoff (SHOULD broker-fit gap). 40-50% of Dubai
+  // buyers finance; configuring a partner unlocks the bot's
+  // escalate_to_mortgage_advisor tool.
+  mortgagePartnerName: string | null;
+  mortgagePartnerPhone: string | null;
+  mortgagePartnerIntro: string | null;
 }
 
 async function loadSettings(db: Database, slug: string): Promise<SettingsData | null> {
@@ -631,7 +637,8 @@ async function loadSettings(db: Database, slug: string): Promise<SettingsData | 
                agent_confirmation_timeout_minutes_business,
                agent_confirmation_timeout_minutes_after_hours,
                portal_inbound_slug, portal_auto_message,
-               notification_channel
+               notification_channel,
+               mortgage_partner_name, mortgage_partner_phone, mortgage_partner_intro
         FROM brokerages WHERE slug = ${slug} LIMIT 1`,
   )) as unknown as Array<Record<string, unknown>>;
   const r = rows[0];
@@ -670,6 +677,9 @@ async function loadSettings(db: Database, slug: string): Promise<SettingsData | 
       | "whatsapp"
       | "both"
       | "none",
+    mortgagePartnerName: (r.mortgage_partner_name as string | null) ?? null,
+    mortgagePartnerPhone: (r.mortgage_partner_phone as string | null) ?? null,
+    mortgagePartnerIntro: (r.mortgage_partner_intro as string | null) ?? null,
   };
 }
 
@@ -713,6 +723,9 @@ async function updateSettings(
   const portalAutoMessage =
     form.get("portal_auto_message") === "on" || form.get("portal_auto_message") === "1";
   const notificationChannel = String(form.get("notification_channel") ?? "whatsapp").trim();
+  const mortgagePartnerName = String(form.get("mortgage_partner_name") ?? "").trim() || null;
+  const mortgagePartnerPhone = String(form.get("mortgage_partner_phone") ?? "").trim() || null;
+  const mortgagePartnerIntro = String(form.get("mortgage_partner_intro") ?? "").trim() || null;
 
   if (!/^\d{2}:\d{2}$/.test(businessHoursStart) || !/^\d{2}:\d{2}$/.test(businessHoursEnd))
     return "Business hours must be in HH:MM format.";
@@ -776,7 +789,10 @@ async function updateSettings(
               agent_confirmation_timeout_minutes_after_hours = ${agentTimeoutAfterHours},
               portal_inbound_slug = ${portalInboundSlugForUpdate},
               portal_auto_message = ${portalAutoMessage},
-              notification_channel = ${notificationChannel}
+              notification_channel = ${notificationChannel},
+              mortgage_partner_name = ${mortgagePartnerName},
+              mortgage_partner_phone = ${mortgagePartnerPhone},
+              mortgage_partner_intro = ${mortgagePartnerIntro}
           WHERE id = ${brokerageId}::uuid`,
     );
     return null;
@@ -3516,6 +3532,33 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
     <div class="field">
       <label class="check" style="margin-top: 1.5rem;"><input type="checkbox" name="portal_auto_message" ${d.portalAutoMessage ? "checked" : ""}> Auto-WhatsApp portal leads on arrival</label>
       <div class="hint">Off = lead lands in dashboard, broker's agent decides whether to message. On = bot fires the intro template within 30s.</div>
+    </div>
+  </div>
+
+  <h2 class="section">Mortgage advisor partner</h2>
+  <p class="hint" style="margin: -0.5rem 0 0.75rem;">
+    40-50% of Dubai buyers finance. Configuring a mortgage partner here unlocks
+    the bot's <code>escalate_to_mortgage_advisor</code> tool: when a financed
+    lead asks about rates / pre-approval / EMI, the bot routes them to your
+    partner and audit-logs the handoff so you don't lose the referral fee.
+    Leave blank to disable — bot falls back to escalating mortgage questions
+    to a human as before.
+  </p>
+  <div class="form-grid">
+    <div class="field">
+      <label>Partner name</label>
+      <input type="text" name="mortgage_partner_name" value="${escapeHtml(d.mortgagePartnerName ?? "")}" placeholder="Khalid Al Mansouri">
+      <div class="hint">Shown to leads when the bot makes the handoff.</div>
+    </div>
+    <div class="field">
+      <label>Partner phone</label>
+      <input type="text" name="mortgage_partner_phone" value="${escapeHtml(d.mortgagePartnerPhone ?? "")}" placeholder="+971500000000">
+      <div class="hint">WhatsApp / call number the lead will be passed to.</div>
+    </div>
+    <div class="field full">
+      <label>Intro line (optional)</label>
+      <input type="text" name="mortgage_partner_intro" value="${escapeHtml(d.mortgagePartnerIntro ?? "")}" placeholder="Khalid handles all our buyer mortgages — fluent in EN/AR.">
+      <div class="hint">One sentence the bot can use when introducing the partner to the lead.</div>
     </div>
   </div>
 
