@@ -2,6 +2,14 @@ import { type Database, sql } from "@whatsappos/db";
 import { type Logger, getEnv } from "@whatsappos/shared";
 import { Hono } from "hono";
 import { type DashboardEnv, type Role, requireRole } from "../lib/auth-middleware";
+import { parseCsvAsRecords } from "../lib/csv-parse";
+import {
+  type ImportPreview,
+  REQUIRED_HEADERS,
+  ROW_LIMIT,
+  commitImport,
+  prepareImport,
+} from "../lib/listing-import";
 
 export interface DashboardRouteDeps {
   db: Database;
@@ -31,6 +39,9 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
   route.post("/dashboard/:slug/agents/:id", requireRole("admin"));
   route.get("/dashboard/:slug/listings/new", requireRole("admin"));
   route.post("/dashboard/:slug/listings", requireRole("admin"));
+  route.get("/dashboard/:slug/listings/import", requireRole("admin"));
+  route.post("/dashboard/:slug/listings/import", requireRole("admin"));
+  route.get("/dashboard/:slug/listings/import-template.csv", requireRole("admin"));
   route.get("/dashboard/:slug/listings/:id/edit", requireRole("admin"));
   route.post("/dashboard/:slug/listings/:id", requireRole("admin"));
   route.get("/dashboard/:slug/off-plan/new", requireRole("admin"));
@@ -173,6 +184,55 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
       return c.html(listingFormHtml(brok, agents, isDevMode(c.req.raw), error, null), 400);
     }
     return c.redirect(`/dashboard/${encodeURIComponent(slug)}/listings?ok=listing-created`, 303);
+  });
+
+  // CSV import — page (form), submit (parse + dry-run preview + optional commit),
+  // and template download. Per CLAUDE.md MUST broker-fit gap "Listing CSV import".
+  route.get("/dashboard/:slug/listings/import", async (c) => {
+    const slug = c.req.param("slug");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    return c.html(listingsImportHtml(brok, isDevMode(c.req.raw), null, null));
+  });
+
+  route.post("/dashboard/:slug/listings/import", async (c) => {
+    const slug = c.req.param("slug");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    const form = await c.req.formData();
+    const file = form.get("csv_file") as unknown as { text: () => Promise<string> } | null;
+    const dryRun = form.get("dry_run") === "on" || form.get("dry_run") === "1";
+    if (!file || typeof file.text !== "function") {
+      return c.html(
+        listingsImportHtml(brok, isDevMode(c.req.raw), "Pick a CSV file to upload.", null),
+        400,
+      );
+    }
+    const csvText = await file.text();
+    const { header, records } = parseCsvAsRecords(csvText);
+    const prep = await prepareImport(deps.db, brok.id, records, header);
+    if (!prep.ok) {
+      return c.html(listingsImportHtml(brok, isDevMode(c.req.raw), prep.reason, null), 400);
+    }
+    let inserted = 0;
+    if (!dryRun && prep.preview.insertable.length > 0) {
+      inserted = await commitImport(deps.db, brok.id, prep.preview.insertable);
+    }
+    return c.html(
+      listingsImportHtml(brok, isDevMode(c.req.raw), null, {
+        preview: prep.preview,
+        dryRun,
+        inserted,
+      }),
+    );
+  });
+
+  route.get("/dashboard/:slug/listings/import-template.csv", (c) => {
+    // Inlined so we don't have to read from disk at request time.
+    const body = LISTINGS_IMPORT_TEMPLATE_CSV;
+    c.header("Content-Type", "text/csv; charset=utf-8");
+    c.header("Content-Disposition", 'attachment; filename="listings-import-template.csv"');
+    return c.body(body);
   });
 
   // Edit listing form + handler.
@@ -2823,6 +2883,121 @@ async function loadListingsList(
   };
 }
 
+/**
+ * Sample CSV inlined as a const so the download endpoint doesn't have to
+ * touch disk at request time. Mirrors tools/sample-listings.csv.
+ */
+const LISTINGS_IMPORT_TEMPLATE_CSV = `title,area,bedrooms,price_aed,transaction,ref_no,building,bathrooms,sqft,rent_period,agent_email,agent_phone,description,furnished,parking_spaces,listing_url,status
+"Marina Promenade 2BR, high floor",Dubai Marina,2,3500000,sale,DSR-001,Marina Promenade Tower 1,2.5,1450,,layla@dubaiskyrealty.ae,,Stunning view of the marina; floor-to-ceiling windows.,false,1,https://www.bayut.com/listing/12345/,active
+"JLT 1BR fully furnished",Jumeirah Lake Towers,1,90000,rent,DSR-002,Cluster Q,1,720,yearly,pranav@dubaiskyrealty.ae,,Walk to metro; pool + gym.,true,1,,active
+"Downtown Studio with Burj view",Downtown Dubai,studio,1500000,sale,DSR-003,Burj Vista,1,520,,,+971500000003,Direct Burj Khalifa view; investor-grade.,false,0,,active
+`;
+
+interface ImportRenderState {
+  preview: ImportPreview;
+  dryRun: boolean;
+  inserted: number;
+}
+
+function listingsImportHtml(
+  brok: { name: string; slug: string; aiPaused: boolean },
+  devMode: boolean,
+  error: string | null,
+  state: ImportRenderState | null,
+): string {
+  const slugEnc = encodeURIComponent(brok.slug);
+  const required = REQUIRED_HEADERS.join(", ");
+
+  let resultBlock = "";
+  if (state) {
+    const { preview, dryRun, inserted } = state;
+    const okMsg = dryRun
+      ? `Dry run only. <strong>${preview.insertable.length}</strong> rows would be imported, <strong>${preview.duplicates.length}</strong> would be skipped as duplicates, <strong>${preview.errors.length}</strong> would fail validation. Uncheck "Dry run" and re-upload to commit.`
+      : `Imported <strong>${inserted}</strong> rows. Skipped <strong>${preview.duplicates.length}</strong> as duplicates. <strong>${preview.errors.length}</strong> rows failed validation.`;
+    resultBlock = `
+<div class="card" style="margin-top: 1rem;">
+  <p>${okMsg}</p>
+  ${
+    preview.errors.length > 0
+      ? `<h3 class="section">Errors (rows skipped)</h3>
+         <ul style="margin: 0 0 1rem; padding-left: 1.25rem;">
+           ${preview.errors.map((e) => `<li><code>row ${e.csvRow}</code>: ${escapeHtml(e.reason)}</li>`).join("")}
+         </ul>`
+      : ""
+  }
+  ${
+    preview.duplicates.length > 0
+      ? `<h3 class="section">Duplicates (skipped)</h3>
+         <ul style="margin: 0 0 1rem; padding-left: 1.25rem;">
+           ${preview.duplicates.map((d) => `<li><code>row ${d.csvRow}</code>: ${escapeHtml(d.reason)}</li>`).join("")}
+         </ul>`
+      : ""
+  }
+  ${
+    preview.insertable.length > 0
+      ? `<h3 class="section">${dryRun ? "Would import" : "Imported"} (${preview.insertable.length} rows)</h3>
+         <div style="overflow-x: auto;"><table style="font-size: 0.8125rem;"><thead><tr><th>CSV row</th><th>Title</th><th>Area</th><th>BR</th><th>Price (AED)</th><th>Tx</th><th>Agent</th><th>Warnings</th></tr></thead><tbody>
+           ${preview.insertable
+             .map(
+               (r) => `<tr>
+               <td><code>${r.csvRow}</code></td>
+               <td>${escapeHtml(r.values.title)}</td>
+               <td>${escapeHtml(r.values.area)}</td>
+               <td>${escapeHtml(r.values.bedrooms)}</td>
+               <td style="text-align: right; font-variant-numeric: tabular-nums;">${r.values.priceAed.toLocaleString()}</td>
+               <td>${escapeHtml(r.values.transaction)}</td>
+               <td>${r.values.agentId ? "✓" : '<span style="color: var(--ink-soft);">round-robin</span>'}</td>
+               <td style="color: var(--amber);">${r.warnings.length > 0 ? escapeHtml(r.warnings.join("; ")) : ""}</td>
+             </tr>`,
+             )
+             .join("")}
+         </tbody></table></div>`
+      : ""
+  }
+</div>`;
+  }
+
+  const body = `
+${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
+<form method="POST" action="/dashboard/${slugEnc}/listings/import" enctype="multipart/form-data" class="card">
+  <h2 class="section" style="margin-top: 0;">Bulk import listings</h2>
+  <p class="hint" style="margin: -0.5rem 0 1rem;">
+    Upload a CSV with up to <strong>${ROW_LIMIT}</strong> listings.
+    Required columns: <code>${required}</code>.
+    Optional: <code>ref_no, building, bathrooms, sqft, rent_period, agent_email, agent_phone, description, furnished, parking_spaces, listing_url, status</code>.
+    <a href="/dashboard/${slugEnc}/listings/import-template.csv">Download template</a>.
+  </p>
+  <div class="form-grid">
+    <div class="field full">
+      <label>CSV file</label>
+      <input type="file" name="csv_file" accept=".csv,text/csv" required>
+      <div class="hint">Existing listings (matched on title + area + bedrooms + price) are skipped, so re-uploading the same CSV is safe.</div>
+    </div>
+    <div class="field full">
+      <label class="check"><input type="checkbox" name="dry_run" checked> Dry run only (preview without importing)</label>
+      <div class="hint">Uncheck to actually insert the valid rows.</div>
+    </div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn-primary">Upload &amp; preview</button>
+    <a href="/dashboard/${slugEnc}/listings" class="btn-secondary">Back to listings</a>
+  </div>
+</form>
+${resultBlock}`;
+  return opPageShell({
+    brokerageName: brok.name,
+    slug: brok.slug,
+    active: "listings",
+    title: "Import listings",
+    crumb: "Inventory · Import CSV",
+    body,
+    aiPaused: brok.aiPaused,
+    devMode,
+    returnPath: `/dashboard/${slugEnc}/listings/import`,
+    headerActions: renderAiPauseToggle(brok.slug, brok.aiPaused),
+  });
+}
+
 function listingsHtml(
   d: ListingsListData,
   devMode: boolean,
@@ -2910,7 +3085,7 @@ function listingsHtml(
       </div>`;
   const headerActions =
     role === "admin"
-      ? `<a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/new">+ Add listing</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
+      ? `<a class="btn-secondary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/import">Import CSV</a> <a class="btn-primary" href="/dashboard/${encodeURIComponent(d.brokerageSlug)}/listings/new">+ Add listing</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`
       : "";
   return opPageShell({
     brokerageName: d.brokerageName,
