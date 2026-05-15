@@ -339,70 +339,101 @@ async function main() {
   log.info("seeding 13 message templates with PLACEHOLDER copy");
   // PLACEHOLDER copy — Sai will replace with real wording via SQL update.
   // The keys come from product-design.md §3.
-  const placeholderTemplates: Array<{ key: string; body: string }> = [
+  //
+  // AR + HI variants added 2026-05-15 (broker-fit MUST gap). Auto-translated
+  // by Claude; require native Dubai validator review before pilot 1
+  // production rollout. Variable placeholders ({{...}}) are preserved
+  // verbatim in all three languages.
+  const placeholderTemplates: Array<{ key: string; en: string; ar: string; hi: string }> = [
     {
       key: "welcome_consent_gate",
-      body: "Hi, this is *{{brokerage_name}}* (RERA {{rera_permit}}). Our agents are with other clients right now, so I'll get you started.\n\nI'm the AI receptionist. I'll quickly capture what you're looking for, area, budget, bedrooms, timeline, and pull up matching listings from our inventory. The moment an agent is free, they take over.\n\nReply *1* to start with me now (faster).\n\nReply *2* to wait for a human agent.\n\nReply *STOP* at any time to opt out.",
+      en: "Hi, this is *{{brokerage_name}}* (RERA {{rera_permit}}). Our agents are with other clients right now, so I'll get you started.\n\nI'm the AI receptionist. I'll quickly capture what you're looking for, area, budget, bedrooms, timeline, and pull up matching listings from our inventory. The moment an agent is free, they take over.\n\nReply *1* to start with me now (faster).\n\nReply *2* to wait for a human agent.\n\nReply *STOP* at any time to opt out.",
+      ar: "مرحباً، هذه *{{brokerage_name}}* (RERA {{rera_permit}}). موظفونا مشغولون مع عملاء آخرين الآن، لذا سأبدأ معك.\n\nأنا المساعد الذكي. سأجمع بسرعة ما تبحث عنه: المنطقة، الميزانية، عدد غرف النوم، الإطار الزمني، وأعرض عليك القوائم المطابقة من مخزوننا. بمجرد أن يكون أحد الموظفين متاحاً، يتولى المحادثة.\n\nاكتب *1* لتبدأ معي الآن (أسرع).\n\nاكتب *2* لانتظار موظف بشري.\n\nاكتب *STOP* في أي وقت لإلغاء الاشتراك.",
+      hi: "नमस्ते, यह *{{brokerage_name}}* है (RERA {{rera_permit}}). हमारे एजेंट्स अभी दूसरे क्लाइंट्स के साथ हैं, इसलिए मैं आपकी शुरुआत करता हूँ।\n\nमैं AI रिसेप्शनिस्ट हूँ। मैं जल्दी से आपकी ज़रूरतें कैप्चर करूँगा: इलाक़ा, बजट, बेडरूम्स, टाइमलाइन, और हमारी इन्वेंटरी से मैच करने वाली लिस्टिंग्स खींचूँगा। जैसे ही कोई एजेंट फ़्री होगा, वे ले लेंगे।\n\n*1* रिप्लाई करें मेरे साथ शुरू करने के लिए (तेज़)।\n\n*2* रिप्लाई करें एक मानव एजेंट का इंतज़ार करने के लिए।\n\n*STOP* किसी भी समय रिप्लाई करें ऑप्ट आउट के लिए।",
     },
     {
       key: "welcome_consent_gate_short",
-      body: "Reply *1* to start with me, or *2* to wait for a human.",
+      en: "Reply *1* to start with me, or *2* to wait for a human.",
+      ar: "اكتب *1* لتبدأ معي، أو *2* لانتظار موظف بشري.",
+      hi: "*1* रिप्लाई करें मेरे साथ शुरू करने के लिए, या *2* एक मानव का इंतज़ार करने के लिए।",
     },
     {
       key: "opt_out_ack",
-      body: "[PLACEHOLDER opt_out_ack] You're opted out. We won't message you again from this number.",
+      en: "[PLACEHOLDER opt_out_ack] You're opted out. We won't message you again from this number.",
+      ar: "[PLACEHOLDER opt_out_ack] تم إلغاء اشتراكك. لن نراسلك مرة أخرى من هذا الرقم.",
+      hi: "[PLACEHOLDER opt_out_ack] आप ऑप्ट आउट हो गए हैं। हम इस नंबर से आपको दोबारा संदेश नहीं भेजेंगे।",
     },
     {
       key: "human_handoff_ack",
-      body: "Got it. I'll pass this to one of our agents and they'll be in touch with you shortly.",
+      en: "Got it. I'll pass this to one of our agents and they'll be in touch with you shortly.",
+      ar: "تمام. سأمرر هذا إلى أحد موظفينا وسيتواصل معك قريباً.",
+      hi: "ठीक है। मैं यह हमारे एक एजेंट को पास कर दूँगा और वे जल्द आपसे संपर्क करेंगे।",
     },
     {
       key: "viewing_proposed",
-      body: "[PLACEHOLDER viewing_proposed] I've asked {{agent_name}} to confirm the viewing. You'll hear back shortly.",
+      en: "[PLACEHOLDER viewing_proposed] I've asked {{agent_name}} to confirm the viewing. You'll hear back shortly.",
+      ar: "[PLACEHOLDER viewing_proposed] طلبت من {{agent_name}} تأكيد المعاينة. ستصلك الإجابة قريباً.",
+      hi: "[PLACEHOLDER viewing_proposed] मैंने {{agent_name}} से विउइंग कन्फ़र्म करने को कहा है। आपको जल्द जवाब मिलेगा।",
     },
     {
       key: "viewing_confirmed",
-      body: "[PLACEHOLDER viewing_confirmed] {{agent_name}} confirmed: {{listing_title}} on {{scheduled_at}}.",
+      en: "[PLACEHOLDER viewing_confirmed] {{agent_name}} confirmed: {{listing_title}} on {{scheduled_at}}.",
+      ar: "[PLACEHOLDER viewing_confirmed] أكّد {{agent_name}}: {{listing_title}} في {{scheduled_at}}.",
+      hi: "[PLACEHOLDER viewing_confirmed] {{agent_name}} ने कन्फ़र्म किया: {{listing_title}} {{scheduled_at}} पर।",
     },
     {
       key: "viewing_cancelled_by_lead",
-      body: "[PLACEHOLDER viewing_cancelled_by_lead] No problem — viewing cancelled. Want to reschedule?",
+      en: "[PLACEHOLDER viewing_cancelled_by_lead] No problem — viewing cancelled. Want to reschedule?",
+      ar: "[PLACEHOLDER viewing_cancelled_by_lead] لا مشكلة، تم إلغاء المعاينة. هل تود إعادة جدولتها؟",
+      hi: "[PLACEHOLDER viewing_cancelled_by_lead] कोई बात नहीं, विउइंग रद्द हो गई। दोबारा शेड्यूल करना चाहेंगे?",
     },
     {
       key: "viewing_cancelled_by_agent",
-      body: "[PLACEHOLDER viewing_cancelled_by_agent] {{agent_name}} can't make {{scheduled_at}}. Suggest a new time?",
+      en: "[PLACEHOLDER viewing_cancelled_by_agent] {{agent_name}} can't make {{scheduled_at}}. Suggest a new time?",
+      ar: "[PLACEHOLDER viewing_cancelled_by_agent] لا يستطيع {{agent_name}} الحضور في {{scheduled_at}}. هل تقترح وقتاً جديداً؟",
+      hi: "[PLACEHOLDER viewing_cancelled_by_agent] {{agent_name}} {{scheduled_at}} पर नहीं आ सकते। नया समय सुझाएँ?",
     },
     {
       key: "listing_status_changed",
-      body: "[PLACEHOLDER listing_status_changed] Quick update — {{listing_title}} is no longer available. Here are similar options.",
+      en: "[PLACEHOLDER listing_status_changed] Quick update — {{listing_title}} is no longer available. Here are similar options.",
+      ar: "[PLACEHOLDER listing_status_changed] تحديث سريع، {{listing_title}} لم يعد متاحاً. إليك خيارات مشابهة.",
+      hi: "[PLACEHOLDER listing_status_changed] क्विक अपडेट — {{listing_title}} अब उपलब्ध नहीं है। ये रहे समान विकल्प।",
     },
     {
       key: "ai_outage_fallback",
-      body: "[PLACEHOLDER ai_outage_fallback] Thanks for reaching out! I'm catching up on a high volume of messages and will respond shortly.",
+      en: "[PLACEHOLDER ai_outage_fallback] Thanks for reaching out! I'm catching up on a high volume of messages and will respond shortly.",
+      ar: "[PLACEHOLDER ai_outage_fallback] شكراً لتواصلك. أنا أعالج عدداً كبيراً من الرسائل وسأرد عليك قريباً.",
+      hi: "[PLACEHOLDER ai_outage_fallback] संपर्क के लिए धन्यवाद। मैं अभी बहुत सारे संदेशों पर काम कर रहा हूँ और जल्द जवाब दूँगा।",
     },
     {
       key: "after_hours_stamp",
-      body: "[PLACEHOLDER after_hours_stamp] (After-hours — your agent will confirm in the morning.)",
+      en: "[PLACEHOLDER after_hours_stamp] (After-hours — your agent will confirm in the morning.)",
+      ar: "[PLACEHOLDER after_hours_stamp] (خارج ساعات الدوام، سيؤكد موظفك في الصباح.)",
+      hi: "[PLACEHOLDER after_hours_stamp] (कार्य घंटों के बाहर, आपका एजेंट सुबह कन्फ़र्म करेगा।)",
     },
     {
       key: "followup_24h",
-      body: "[PLACEHOLDER followup_24h] Hi again — circling back on the listing you asked about. Still interested?",
+      en: "[PLACEHOLDER followup_24h] Hi again — circling back on the listing you asked about. Still interested?",
+      ar: "[PLACEHOLDER followup_24h] أهلاً مرة أخرى، أعود إلى القائمة التي سألت عنها. لا تزال مهتماً؟",
+      hi: "[PLACEHOLDER followup_24h] फिर नमस्ते — आपने जिस लिस्टिंग के बारे में पूछा था उस पर वापस आ रहा हूँ। अभी भी रुचि है?",
     },
     {
       key: "followup_48h",
-      body: "[PLACEHOLDER followup_48h] Following up one more time. Reply STOP to opt out, or let me know if you'd like to schedule a viewing.",
+      en: "[PLACEHOLDER followup_48h] Following up one more time. Reply STOP to opt out, or let me know if you'd like to schedule a viewing.",
+      ar: "[PLACEHOLDER followup_48h] متابعة أخيرة. اكتب STOP لإلغاء الاشتراك، أو أخبرني إن أردت جدولة معاينة.",
+      hi: "[PLACEHOLDER followup_48h] एक बार और फ़ॉलो अप कर रहा हूँ। STOP रिप्लाई करें ऑप्ट आउट के लिए, या बताएँ अगर विउइंग शेड्यूल करना चाहते हैं।",
     },
   ];
+
+  // Insert all 3 language variants in one go (13 keys × 3 langs = 39 rows).
+  const allRows = placeholderTemplates.flatMap(({ key, en, ar, hi }) => [
+    { brokerageId: BROKERAGE_ID, templateKey: key, language: "en" as const, body: en },
+    { brokerageId: BROKERAGE_ID, templateKey: key, language: "ar" as const, body: ar },
+    { brokerageId: BROKERAGE_ID, templateKey: key, language: "hi" as const, body: hi },
+  ]);
   await db
     .insert(messageTemplates)
-    .values(
-      placeholderTemplates.map(({ key, body }) => ({
-        brokerageId: BROKERAGE_ID,
-        templateKey: key,
-        language: "en" as const,
-        body,
-      })),
-    )
+    .values(allRows)
     .onConflictDoNothing({
       target: [
         messageTemplates.brokerageId,
