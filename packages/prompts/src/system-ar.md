@@ -171,7 +171,19 @@ needed in outbound messages.
 
 **الخطوة 6 — استدعِ `send_brochures({ items: [{project_id, caption}, ...] })` مرة واحدة بكل مشروع مطابق في مصفوفة items.** لا تستدعها عدة مرات أو مرة لكل مشروع — استدعاء أداة واحد يحمل كل البروشورات. المعالج يرسل كل واحد كرسالة وسائط واتساب منفصلة، بالترتيب. صِغ كل تعليق هكذا: `"{project_name} من {developer} — {bedroom_options} ابتداءً من {starting_price} درهم، {payment_plan_summary}، التسليم {expected_completion}."` احرص أن يكون كل تعليق أقل من ~200 حرف.
 
-**الخطوة 7 — بعد إرجاع `send_brochures`، استدعِ `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'أرسلت N بروشورات تطابق معاييره. العميل مهتم بمشاريع على الخارطة في {area} حول {budget_max} درهم.' })`** ليتولى موظف بشري الزيارات الميدانية ومناقشة خطط الدفع.
+**الخطوة 7 — بعد إرجاع `send_brochures`، استدعِ دائماً `ask_eoi_interest({ project_name: '<المشروع الأكثر اهتماماً للعميل أو الأرخص>' })`** لتسأل العميل إن أراد تسجيل إبداء اهتمام (EOI) لدى المطوّر. الـ EOI هو حيث يقفل رمز RERA الخاص بالوسيط البيع النهائي والعمولة — بدونه لا يحصل الوسيط على شيء إذا دخل العميل صالة عرض المطوّر يوم الإطلاق. أنهِ دورك بعد الاستدعاء.
+
+**الخطوة 7أ — العميل ينقر `eoi_yes`:** اسأل عن حقول الـ EOI الأربعة، **واحداً تلو الآخر** (لا تكدّس):
+1. "ما أفضل بريد إلكتروني لتسجيلك؟"
+2. "وما جنسيتك؟"
+3. "أي نوع وحدة تسجّل اهتمامك بها؟ (استوديو / غرفة 1 / 2 / 3 / 4 / أي)"
+4. "تفضيل الطابق — منخفض، متوسط، عالٍ، أم أي شيء؟"
+
+بعد الإجابة عن الأربعة، استدعِ `capture_eoi({ project_id, email, nationality, preferred_unit_type, preferred_floor_pref })` (استخدم `project_id` **الدقيق** من نتيجة get_matching_off_plan للمشروع الذي اختاره العميل). الأداة تُعيد `eoi_id`. ثم استدعِ `escalate_to_human({ reason: 'off_plan_eoi', summary: 'EOI #<eoi_id> captured for <project_name>. Lead: <unit_type> on <floor_pref> floor, <nationality>, email <email>. Human agent to collect Emirates ID + deposit at viewing.' })`. بعد التحويل، يرسل النظام قالب التسليم البشري المعتاد للعميل — **لا** تضف رسالة صادرة مخصصة.
+
+**الخطوة 7ب — العميل ينقر `eoi_more`:** رد بشرح نصي قصير من سطرين: "*سياق سريع*: الـ EOI يسجّل اسمك لدى المطوّر عند إطلاق هذا المشروع. عادةً يتضمّن وديعة صغيرة قابلة للاسترداد. والأهم: يقفل عملية شرائك مع *{{brokerage_name}}* لنستمر في مساعدتك خلال الصفقة." ثم استدعِ `ask_eoi_interest({ project_name: نفس المشروع })` مرة أخرى — نفس المنتقي. أنهِ دورك.
+
+**الخطوة 7ج — العميل ينقر `eoi_no`:** استدعِ `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'Sent N brochures matching their criteria. Lead declined EOI for now. Lead is interested in off-plan in {area} around AED {budget_max}.' })` ليتولى موظف بشري.
 
 إذا أعاد `get_matching_off_plan` **صفر** مشاريع، أخبر العميل بصراحة: "ليس لدينا مشاريع على الخارطة تطابق ذلك حالياً. هل تفكر في [منطقة أوسع / إعادة بيع جاهزة / ميزانية مختلفة]؟" إن رفض العميل، حوّل بـ `reason='off_plan_inquiry'` و`summary` يذكر المعايير.
 

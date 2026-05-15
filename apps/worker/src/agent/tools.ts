@@ -96,13 +96,14 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
   {
     name: "mark_qualified",
     description:
-      "Mark the lead as qualified. ONLY call this once you have ALL FIVE fields: budget (with budget_max >= 200000 AED), area, bedrooms, timeline (not 'just looking'), and financing. budget_min is OPTIONAL — if the lead didn't give a minimum, OMIT the field entirely. NEVER pass the string \"null\" or \"undefined\" — just leave it out.",
+      'Mark the lead as qualified. ONLY call this once you have ALL FIVE fields: budget (with budget_max >= 200000 AED), area, bedrooms, timeline (not \'just looking\'), and financing. budget_min is OPTIONAL — if the lead didn\'t give a minimum, OMIT the field entirely. NEVER pass the string "null" or "undefined" — just leave it out.',
     input_schema: {
       type: "object",
       properties: {
         budget_min: {
           type: "number",
-          description: "Lead's minimum budget in AED. OMIT this field entirely if not stated; do NOT pass null or 'null'.",
+          description:
+            "Lead's minimum budget in AED. OMIT this field entirely if not stated; do NOT pass null or 'null'.",
         },
         budget_max: { type: "number", description: "Lead's maximum budget in AED. Required." },
         area: { type: "string" },
@@ -193,6 +194,8 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
             "unknown_detail",
             "market_trends",
             "transcription_failed",
+            "off_plan_inquiry",
+            "off_plan_eoi",
           ],
         },
         summary: {
@@ -322,6 +325,61 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
         },
       },
       required: ["listing_name"],
+    },
+  },
+  {
+    name: "ask_eoi_interest",
+    description:
+      "OFF-PLAN FLOW ONLY. After send_brochures returns, show the lead a 3-button picker asking if they want to register an Expression of Interest (EOI) with the developer for a SPECIFIC project. EOI is the form (often with a small refundable deposit) that locks the broker's RERA code to the eventual sale → that's where the broker's commission is attributed. Without EOI, if the lead walks into the developer's sales center on launch day the in-house team takes the sale and the broker gets nothing. Buttons: 'Yes register' / 'Tell me more' / 'Not now'. Selection_ids: 'eoi_yes', 'eoi_more', 'eoi_no'. End your turn after calling.\n\nFlow after the lead's tap:\n  - eoi_yes  → ask the 4 EOI fields one at a time as text (email, nationality, preferred unit type, preferred floor pref), then call capture_eoi with all 4 + project_id, then escalate_to_human(reason='off_plan_eoi', summary='EOI #<id> ready: ...') so the human agent picks up + collects Emirates ID/passport/deposit at the viewing.\n  - eoi_more → reply with a 2-line plain-text explanation: '*Quick context*: an EOI registers your name with the developer when this project launches. It usually involves a small refundable deposit. Most importantly, it locks your purchase to *{{brokerage_name}}* so we can keep helping you through the deal.', then re-call ask_eoi_interest with the same project name.\n  - eoi_no   → call escalate_to_human(reason='off_plan_inquiry', summary='Sent N brochures; lead declined EOI for now.') as before.",
+    input_schema: {
+      type: "object",
+      properties: {
+        project_name: {
+          type: "string",
+          description:
+            "Display name of the off-plan project the lead is choosing to EOI for, e.g. 'Marina Shores'. Shows in the picker body text. Use the project_name from the matching get_matching_off_plan result.",
+        },
+      },
+      required: ["project_name"],
+    },
+  },
+  {
+    name: "capture_eoi",
+    description:
+      "OFF-PLAN FLOW ONLY. Persist a captured EOI for a specific off-plan project once the lead has confirmed Yes-register and you've collected the 4 fields (email, nationality, preferred unit type, preferred floor preference). Pre-fills full_name + phone + budget_max from the lead record automatically — do NOT pass those. After this returns, the next step is ALWAYS escalate_to_human with reason='off_plan_eoi' and a summary that includes the EOI id from this tool's return value. The human agent will see the EOI in the dashboard and complete the developer-facing form (Emirates ID, deposit, payment plan).",
+    input_schema: {
+      type: "object",
+      properties: {
+        project_id: {
+          type: "string",
+          description:
+            "UUID of the off-plan project (from get_matching_off_plan result). NEVER invent.",
+        },
+        email: { type: "string", description: "Lead's email address as captured." },
+        nationality: {
+          type: "string",
+          description:
+            "Lead's nationality as a country name, e.g. 'United Arab Emirates', 'India', 'United Kingdom'.",
+        },
+        preferred_unit_type: {
+          type: "string",
+          enum: ["studio", "1BR", "2BR", "3BR", "4BR", "any"],
+          description:
+            "The unit type the lead wants to register interest for. Use 'any' if they're flexible.",
+        },
+        preferred_floor_pref: {
+          type: "string",
+          enum: ["low", "mid", "high", "any"],
+          description: "Floor preference. Use 'any' if they didn't express one.",
+        },
+      },
+      required: [
+        "project_id",
+        "email",
+        "nationality",
+        "preferred_unit_type",
+        "preferred_floor_pref",
+      ],
     },
   },
   {

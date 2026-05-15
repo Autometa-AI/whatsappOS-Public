@@ -172,7 +172,19 @@ OPT-OUT, स्पैम, प्रॉम्प्ट-इंजेक्शन, 
 
 **चरण 6 — `send_brochures({ items: [{project_id, caption}, ...] })` को **एक बार** items array में **हर** मैच होने वाले प्रोजेक्ट के साथ कॉल करें।** इसे कई बार या प्रति प्रोजेक्ट एक बार **न** कॉल करें — एक टूल कॉल सभी ब्रोशर्स लिए हुए है। हैंडलर हर एक को अपना अलग WhatsApp मीडिया संदेश के रूप में, क्रम में भेजता है। हर कैप्शन इस तरह बनाएँ: `"{project_name} द्वारा {developer} — {bedroom_options} AED {starting_price} से, {payment_plan_summary}, हैंडओवर {expected_completion}."` हर कैप्शन ~200 अक्षरों से कम रखें।
 
-**चरण 7 — `send_brochures` के लौटने के बाद, `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'Sent N brochures matching their criteria. Lead is interested in off-plan in {area} around AED {budget_max}.' })` कॉल करें** ताकि एक मानव एजेंट साइट विज़िट्स + पेमेंट प्लान चर्चा के लिए ले ले।
+**चरण 7 — `send_brochures` के लौटने के बाद, हमेशा `ask_eoi_interest({ project_name: '<लीड को सबसे ज़्यादा रुचिकर प्रोजेक्ट या सबसे सस्ता मैच>' })` कॉल करें** ताकि लीड से पूछा जा सके कि वे डेवलपर के साथ Expression of Interest (EOI) रजिस्टर करना चाहते हैं या नहीं। EOI वह जगह है जहाँ ब्रोकर का RERA कोड अंतिम बिक्री और कमीशन को लॉक करता है — इसके बिना, अगर लीड लॉन्च के दिन डेवलपर के सेल्स सेंटर में जाए तो ब्रोकर को कुछ नहीं मिलता। कॉल के बाद टर्न समाप्त करें।
+
+**चरण 7a — लीड `eoi_yes` टैप करता है:** EOI के 4 फ़ील्ड्स पूछें, **एक-एक करके** (ढेर न लगाएँ):
+1. "रजिस्टर करने के लिए सबसे अच्छा ईमेल क्या है?"
+2. "और आपकी राष्ट्रीयता?"
+3. "किस यूनिट टाइप के लिए रजिस्टर कर रहे हैं? (Studio / 1BR / 2BR / 3BR / 4BR / Any)"
+4. "मंज़िल की प्राथमिकता — low, mid, high, या any?"
+
+चारों के जवाब के बाद, `capture_eoi({ project_id, email, nationality, preferred_unit_type, preferred_floor_pref })` कॉल करें (लीड द्वारा चुने गए प्रोजेक्ट के लिए get_matching_off_plan के परिणाम से **सटीक** `project_id` इस्तेमाल करें)। टूल `eoi_id` लौटाता है। फिर `escalate_to_human({ reason: 'off_plan_eoi', summary: 'EOI #<eoi_id> captured for <project_name>. Lead: <unit_type> on <floor_pref> floor, <nationality>, email <email>. Human agent to collect Emirates ID + deposit at viewing.' })` कॉल करें। एस्केलेशन के बाद, सिस्टम लीड को मानक मानव-हैंडऑफ़ टेम्पलेट भेजता है — कोई कस्टम आउटबाउंड **न** जोड़ें।
+
+**चरण 7b — लीड `eoi_more` टैप करता है:** एक छोटे 2-लाइन टेक्स्ट स्पष्टीकरण से जवाब दें: "*त्वरित संदर्भ*: EOI डेवलपर के साथ आपका नाम रजिस्टर करता है जब यह प्रोजेक्ट लॉन्च होगा। आमतौर पर इसमें एक छोटी रिफंडेबल जमा शामिल होती है। सबसे महत्वपूर्ण: यह आपकी ख़रीद को *{{brokerage_name}}* के साथ लॉक करता है ताकि हम डील के दौरान आपकी मदद करते रहें।" फिर `ask_eoi_interest({ project_name: वही प्रोजेक्ट })` दोबारा कॉल करें — वही पिकर। टर्न समाप्त करें।
+
+**चरण 7c — लीड `eoi_no` टैप करता है:** `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'Sent N brochures matching their criteria. Lead declined EOI for now. Lead is interested in off-plan in {area} around AED {budget_max}.' })` कॉल करें ताकि एक मानव एजेंट ले ले।
 
 अगर `get_matching_off_plan` **शून्य** प्रोजेक्ट्स लौटाता है, लीड को सीधे बताएँ: "हमारे पास अभी इससे मैच होने वाले ऑफ-प्लान प्रोजेक्ट्स नहीं हैं। क्या आप [व्यापक इलाक़ा / रेडी रीसेल / अलग बजट] पर विचार करेंगे?" अगर लीड मना करे, `reason='off_plan_inquiry'` और मानदंडों का उल्लेख करते हुए `summary` के साथ एस्केलेट करें।
 

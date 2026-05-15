@@ -49,6 +49,9 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
   route.get("/dashboard/:slug/off-plan/:id/edit", requireRole("admin"));
   route.post("/dashboard/:slug/off-plan/:id", requireRole("admin"));
   route.post("/dashboard/:slug/off-plan/:id/delete", requireRole("admin"));
+  route.get("/dashboard/:slug/eois", requireRole("admin"));
+  route.post("/dashboard/:slug/eois/:id", requireRole("admin"));
+  route.get("/dashboard/:slug/eois/export.csv", requireRole("admin"));
   route.get("/dashboard/:slug/settings", requireRole("admin"));
   route.post("/dashboard/:slug/settings", requireRole("admin"));
   route.get("/dashboard/:slug/activity", requireRole("admin"));
@@ -424,6 +427,50 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     if (!brok) return c.html(notFoundPage(slug), 404);
     await deleteOffPlan(deps.db, brok.id, id);
     return c.redirect(`/dashboard/${encodeURIComponent(slug)}/off-plan?ok=off-plan-deleted`, 303);
+  });
+
+  // EOI list page — admin sees all captured EOIs across all off-plan
+  // projects. Filter tabs by status, click row to edit (mark submitted, tick
+  // Emirates ID collected, etc.), CSV export to hand to developer.
+  route.get("/dashboard/:slug/eois", async (c) => {
+    const slug = c.req.param("slug");
+    const status = (c.req.query("status") ?? "").trim();
+    const ok = c.req.query("ok") ?? null;
+    const data = await loadEoiList(deps.db, slug, status);
+    if (!data) return c.html(notFoundPage(slug), 404);
+    return c.html(eoiListHtml(data, isDevMode(c.req.raw), ok));
+  });
+
+  // Inline edit handler — admin updates status / emirates_id_collected /
+  // passport_collected / notes from the list page.
+  route.post("/dashboard/:slug/eois/:id", async (c) => {
+    const slug = c.req.param("slug");
+    const id = c.req.param("id");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    const form = await c.req.formData();
+    const error = await updateEoi(deps.db, brok.id, id, form);
+    if (error) {
+      const data = await loadEoiList(deps.db, slug, "");
+      return c.html(eoiListHtml(data!, isDevMode(c.req.raw), null, error), 400);
+    }
+    return c.redirect(`/dashboard/${encodeURIComponent(slug)}/eois?ok=eoi-updated`, 303);
+  });
+
+  // CSV export — all EOIs (or filtered by ?status=). Includes the
+  // brokerage's RERA permit so the broker can hand the file to the
+  // developer's launch team without further editing.
+  route.get("/dashboard/:slug/eois/export.csv", async (c) => {
+    const slug = c.req.param("slug");
+    const status = (c.req.query("status") ?? "").trim();
+    const csv = await buildEoiCsv(deps.db, slug, status);
+    if (csv === null) return c.html(notFoundPage(slug), 404);
+    c.header("Content-Type", "text/csv; charset=utf-8");
+    c.header(
+      "Content-Disposition",
+      `attachment; filename="eois-${slug}-${status || "all"}-${new Date().toISOString().slice(0, 10)}.csv"`,
+    );
+    return c.body(csv);
   });
 
   return route;
@@ -1730,6 +1777,7 @@ function renderSidebar(
     ${isAdmin ? link("listings-new", "+ Add listing", "+", `/dashboard/${slugEnc}/listings/new`, "add") : ""}
     ${link("off-plan", "Off-plan", "▭", `/dashboard/${slugEnc}/off-plan`)}
     ${isAdmin ? link("off-plan-new", "+ Add off-plan", "+", `/dashboard/${slugEnc}/off-plan/new`, "add") : ""}
+    ${isAdmin ? link("eois", "EOIs", "◈", `/dashboard/${slugEnc}/eois`) : ""}
 
     <div class="side-nav-section">People</div>
     ${link("agents", "Agents", "◯", `/dashboard/${slugEnc}/agents`)}
@@ -4046,5 +4094,309 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
       : `/dashboard/${slugEnc}/off-plan/new`,
     headerActions: renderAiPauseToggle(brok.slug, brok.aiPaused),
     toast: null,
+  });
+}
+
+// ============================================================================
+// EOI list page (admin only) + edit + CSV export
+// Per the broker-fit "EOI capture for off-plan" MUST gap. Bot writes EOIs
+// via capture_eoi tool; this page is where the human agent works the queue.
+// ============================================================================
+
+interface EoiListData {
+  brokerageName: string;
+  brokerageSlug: string;
+  brokerageId: string;
+  aiPaused: boolean;
+  reraPermit: string | null;
+  filterStatus: string;
+  counts: { all: number; collected: number; submitted: number; confirmed: number; rejected: number; withdrawn: number };
+  rows: Array<{
+    id: string;
+    leadName: string | null;
+    leadPhone: string | null;
+    email: string | null;
+    nationality: string | null;
+    projectName: string;
+    developer: string | null;
+    preferredUnitType: string | null;
+    preferredFloorPref: string | null;
+    budgetMax: number | null;
+    status: string;
+    emiratesIdCollected: boolean;
+    passportCollected: boolean;
+    notes: string | null;
+    createdAt: string;
+    submittedAt: string | null;
+  }>;
+}
+
+async function loadEoiList(
+  db: Database,
+  slug: string,
+  filterStatus: string,
+): Promise<EoiListData | null> {
+  const brokRows = (await db.execute<{
+    id: string;
+    name: string;
+    ai_paused: boolean;
+    rera_permit: string | null;
+  }>(
+    sql`SELECT id, name, ai_paused, rera_permit FROM brokerages WHERE slug = ${slug} LIMIT 1`,
+  )) as unknown as Array<{ id: string; name: string; ai_paused: boolean; rera_permit: string | null }>;
+  const brok = brokRows[0];
+  if (!brok) return null;
+
+  // Status counts in one round-trip so the filter tabs render with badges.
+  const countRows = (await db.execute<{ status: string; n: number }>(
+    sql`SELECT status, COUNT(*)::int AS n
+        FROM expressions_of_interest
+        WHERE brokerage_id = ${brok.id}::uuid
+        GROUP BY status`,
+  )) as unknown as Array<{ status: string; n: number }>;
+  const counts = { all: 0, collected: 0, submitted: 0, confirmed: 0, rejected: 0, withdrawn: 0 };
+  for (const c of countRows) {
+    counts.all += Number(c.n);
+    if (c.status in counts) {
+      counts[c.status as keyof typeof counts] = Number(c.n);
+    }
+  }
+
+  const statusFilter = filterStatus && filterStatus !== "all" ? filterStatus : "";
+  const rows = (await db.execute(
+    sql`SELECT
+          eoi.id,
+          ld.name AS lead_name,
+          ld.phone AS lead_phone,
+          eoi.email,
+          eoi.nationality,
+          op.project_name,
+          op.developer,
+          eoi.preferred_unit_type,
+          eoi.preferred_floor_pref,
+          eoi.budget_max::text AS budget_max,
+          eoi.status,
+          eoi.emirates_id_collected,
+          eoi.passport_collected,
+          eoi.notes,
+          eoi.created_at,
+          eoi.submitted_at
+        FROM expressions_of_interest eoi
+        INNER JOIN leads ld ON ld.id = eoi.lead_id
+        INNER JOIN off_plan_projects op ON op.id = eoi.off_plan_project_id
+        WHERE eoi.brokerage_id = ${brok.id}::uuid
+          AND (${statusFilter} = '' OR eoi.status = ${statusFilter})
+        ORDER BY eoi.created_at DESC
+        LIMIT 200`,
+  )) as unknown as Array<Record<string, unknown>>;
+
+  return {
+    brokerageName: brok.name,
+    brokerageSlug: slug,
+    brokerageId: brok.id,
+    aiPaused: Boolean(brok.ai_paused),
+    reraPermit: brok.rera_permit,
+    filterStatus: filterStatus || "all",
+    counts,
+    rows: rows.map((r) => ({
+      id: String(r.id),
+      leadName: (r.lead_name as string | null) ?? null,
+      leadPhone: (r.lead_phone as string | null) ?? null,
+      email: (r.email as string | null) ?? null,
+      nationality: (r.nationality as string | null) ?? null,
+      projectName: String(r.project_name),
+      developer: (r.developer as string | null) ?? null,
+      preferredUnitType: (r.preferred_unit_type as string | null) ?? null,
+      preferredFloorPref: (r.preferred_floor_pref as string | null) ?? null,
+      budgetMax: r.budget_max != null ? Number(r.budget_max) : null,
+      status: String(r.status),
+      emiratesIdCollected: Boolean(r.emirates_id_collected),
+      passportCollected: Boolean(r.passport_collected),
+      notes: (r.notes as string | null) ?? null,
+      createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+      submittedAt:
+        r.submitted_at instanceof Date ? r.submitted_at.toISOString() : (r.submitted_at as string | null) ?? null,
+    })),
+  };
+}
+
+async function updateEoi(
+  db: Database,
+  brokerageId: string,
+  eoiId: string,
+  form: FormData,
+): Promise<string | null> {
+  const status = String(form.get("status") ?? "").trim();
+  const emiratesId = form.get("emirates_id_collected") === "on";
+  const passport = form.get("passport_collected") === "on";
+  const notes = String(form.get("notes") ?? "").trim() || null;
+  const allowed = new Set(["collected", "submitted", "confirmed", "rejected", "withdrawn"]);
+  if (!allowed.has(status)) return "Invalid status.";
+  // submitted_at is set on the FIRST flip to status='submitted' and never
+  // again — so the broker can see when the EOI actually went out.
+  const setSubmittedAt = status === "submitted" ? sql`COALESCE(submitted_at, now())` : sql`submitted_at`;
+  try {
+    await db.execute(
+      sql`UPDATE expressions_of_interest
+          SET status = ${status},
+              emirates_id_collected = ${emiratesId},
+              passport_collected = ${passport},
+              notes = ${notes},
+              submitted_at = ${setSubmittedAt}
+          WHERE id = ${eoiId}::uuid AND brokerage_id = ${brokerageId}::uuid`,
+    );
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function buildEoiCsv(db: Database, slug: string, filterStatus: string): Promise<string | null> {
+  const data = await loadEoiList(db, slug, filterStatus);
+  if (!data) return null;
+  // Headers match what a Dubai developer's launch team typically wants.
+  // RERA is the brokerage's RERA permit number — same on every row.
+  const headers = [
+    "eoi_id",
+    "lead_name",
+    "lead_phone",
+    "email",
+    "nationality",
+    "project",
+    "developer",
+    "unit_type",
+    "floor_pref",
+    "budget_aed",
+    "broker_rera",
+    "status",
+    "emirates_id_collected",
+    "passport_collected",
+    "notes",
+    "created_at",
+    "submitted_at",
+  ];
+  const escape = (v: string | number | boolean | null): string => {
+    if (v === null || v === undefined) return "";
+    const s = String(v);
+    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const lines = [headers.join(",")];
+  for (const r of data.rows) {
+    lines.push(
+      [
+        escape(r.id),
+        escape(r.leadName),
+        escape(r.leadPhone),
+        escape(r.email),
+        escape(r.nationality),
+        escape(r.projectName),
+        escape(r.developer),
+        escape(r.preferredUnitType),
+        escape(r.preferredFloorPref),
+        escape(r.budgetMax),
+        escape(data.reraPermit),
+        escape(r.status),
+        escape(r.emiratesIdCollected),
+        escape(r.passportCollected),
+        escape(r.notes),
+        escape(r.createdAt),
+        escape(r.submittedAt),
+      ].join(","),
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function eoiListHtml(
+  d: EoiListData,
+  devMode: boolean,
+  ok: string | null,
+  error: string | null = null,
+): string {
+  const slugEnc = encodeURIComponent(d.brokerageSlug);
+  const tab = (val: string, label: string) => {
+    const active = d.filterStatus === val;
+    const href = `/dashboard/${slugEnc}/eois${val === "all" ? "" : `?status=${val}`}`;
+    const count =
+      val === "all"
+        ? d.counts.all
+        : d.counts[val as keyof typeof d.counts] ?? 0;
+    return `<a href="${href}" class="${active ? "filter-tab active" : "filter-tab"}">${label} <span style="opacity: 0.7;">${count}</span></a>`;
+  };
+  const statusBadge = (s: string) => {
+    const colors: Record<string, string> = {
+      collected: "var(--amber)",
+      submitted: "var(--blue, #0369a1)",
+      confirmed: "var(--green, #15803d)",
+      rejected: "var(--red, #b91c1c)",
+      withdrawn: "var(--ink-soft)",
+    };
+    const color = colors[s] ?? "var(--ink-soft)";
+    return `<span style="background: ${color}22; color: ${color}; font-size: 0.75rem; font-weight: 600; padding: 0.125rem 0.5rem; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.04em;">${escapeHtml(s)}</span>`;
+  };
+
+  const rowsHtml =
+    d.rows.length === 0
+      ? `<div class="card" style="text-align: center; padding: 3rem 1rem; color: var(--ink-soft);">No EOIs ${d.filterStatus === "all" ? "captured yet" : `with status "${escapeHtml(d.filterStatus)}"`}.</div>`
+      : `<div class="card" style="padding: 0; overflow-x: auto;">
+          <table>
+            <thead><tr>
+              <th>Lead</th><th>Project</th><th>Unit</th><th>Floor</th><th>Email</th><th>Nationality</th><th>Status</th><th>Created</th><th></th>
+            </tr></thead>
+            <tbody>
+              ${d.rows
+                .map(
+                  (r) => `<tr>
+                <td><div style="font-weight: 600;">${escapeHtml(r.leadName ?? "Anonymous")}</div><div style="color: var(--ink-soft); font-size: 0.8125rem; font-variant-numeric: tabular-nums;">${escapeHtml(r.leadPhone ?? "")}</div></td>
+                <td>${escapeHtml(r.projectName)}${r.developer ? `<div style="color: var(--ink-soft); font-size: 0.8125rem;">${escapeHtml(r.developer)}</div>` : ""}</td>
+                <td>${escapeHtml(r.preferredUnitType ?? "")}</td>
+                <td>${escapeHtml(r.preferredFloorPref ?? "")}</td>
+                <td style="font-size: 0.8125rem;">${escapeHtml(r.email ?? "")}</td>
+                <td style="font-size: 0.8125rem;">${escapeHtml(r.nationality ?? "")}</td>
+                <td>${statusBadge(r.status)}${r.emiratesIdCollected ? '<div style="color: var(--ink-soft); font-size: 0.7rem; margin-top: 0.25rem;">EID ✓</div>' : ""}</td>
+                <td style="font-size: 0.8125rem; color: var(--ink-soft); white-space: nowrap;">${escapeHtml(r.createdAt.slice(0, 10))}</td>
+                <td>
+                  <details style="position: relative;">
+                    <summary style="cursor: pointer; padding: 0.25rem 0.5rem; background: var(--bg-alt); border-radius: 6px; font-size: 0.75rem; list-style: none;">Edit</summary>
+                    <form method="POST" action="/dashboard/${slugEnc}/eois/${escapeHtml(r.id)}" style="position: absolute; right: 0; top: 100%; margin-top: 0.25rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; min-width: 240px; z-index: 10; box-shadow: 0 4px 12px rgba(0,0,0,0.08);">
+                      <label style="display: block; font-size: 0.75rem; font-weight: 600; margin-bottom: 0.25rem;">Status</label>
+                      <select name="status" style="width: 100%; margin-bottom: 0.5rem;">
+                        ${["collected", "submitted", "confirmed", "rejected", "withdrawn"].map((s) => `<option value="${s}"${s === r.status ? " selected" : ""}>${s}</option>`).join("")}
+                      </select>
+                      <label class="check" style="margin-bottom: 0.25rem;"><input type="checkbox" name="emirates_id_collected"${r.emiratesIdCollected ? " checked" : ""}> Emirates ID</label>
+                      <label class="check" style="margin-bottom: 0.5rem;"><input type="checkbox" name="passport_collected"${r.passportCollected ? " checked" : ""}> Passport</label>
+                      <textarea name="notes" rows="2" placeholder="Notes…" style="width: 100%; margin-bottom: 0.5rem; font-size: 0.8125rem;">${escapeHtml(r.notes ?? "")}</textarea>
+                      <button type="submit" class="btn-primary" style="width: 100%; padding: 0.375rem;">Save</button>
+                    </form>
+                  </details>
+                </td>
+              </tr>`,
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>`;
+
+  const body = `
+${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
+${ok === "eoi-updated" ? '<div class="toast">EOI updated.</div>' : ""}
+<p class="hint" style="margin: -0.25rem 0 1rem;">Captured by the WA bot during the off-plan flow. RERA permit on this brokerage (<code>${escapeHtml(d.reraPermit ?? "(none set)")}</code>) is auto-included on the CSV export so the developer's launch team gets a ready-to-file form.</p>
+<div style="display: flex; gap: 0.375rem; flex-wrap: wrap; margin-bottom: 1rem;">
+  ${tab("all", "All")} ${tab("collected", "Collected")} ${tab("submitted", "Submitted")} ${tab("confirmed", "Confirmed")} ${tab("rejected", "Rejected")} ${tab("withdrawn", "Withdrawn")}
+</div>
+${rowsHtml}`;
+
+  return opPageShell({
+    brokerageName: d.brokerageName,
+    slug: d.brokerageSlug,
+    active: "eois",
+    title: "Expressions of Interest",
+    crumb: "Off-plan · EOIs",
+    body,
+    aiPaused: d.aiPaused,
+    devMode,
+    returnPath: `/dashboard/${slugEnc}/eois`,
+    headerActions: `<a class="btn-secondary" href="/dashboard/${slugEnc}/eois/export.csv${d.filterStatus !== "all" ? `?status=${d.filterStatus}` : ""}">Export CSV</a> ${renderAiPauseToggle(d.brokerageSlug, d.aiPaused)}`,
   });
 }

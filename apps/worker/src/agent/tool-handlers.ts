@@ -2,6 +2,7 @@ import {
   type Database,
   agents,
   brokerages,
+  expressionsOfInterest,
   followUpQueue,
   leads,
   listings,
@@ -299,6 +300,77 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
       failed_count: failed.length,
       sent,
       failed,
+    };
+  },
+
+  // OFF-PLAN FLOW: capture EOI for a specific project after the lead has
+  // confirmed Yes-register on ask_eoi_interest and answered the 4 EOI fields.
+  // Pre-fills full_name + phone + budget_max from the lead row. Returns
+  // the EOI id which the agent loop includes in the escalation summary
+  // so the human agent can find it in the dashboard.
+  capture_eoi: async (input, ctx) => {
+    const { project_id, email, nationality, preferred_unit_type, preferred_floor_pref } = input as {
+      project_id?: string;
+      email?: string;
+      nationality?: string;
+      preferred_unit_type?: string;
+      preferred_floor_pref?: string;
+    };
+    if (!project_id) return { error: "project_id_required" };
+    if (!email) return { error: "email_required" };
+    if (!nationality) return { error: "nationality_required" };
+    if (!preferred_unit_type) return { error: "preferred_unit_type_required" };
+    if (!preferred_floor_pref) return { error: "preferred_floor_pref_required" };
+
+    // Verify project exists for this brokerage (defense-in-depth — the AI
+    // should be using ids from get_matching_off_plan but we validate
+    // anyway so a hallucinated id can't poison the DB).
+    const projectRows = await ctx.db
+      .select({ id: offPlanProjects.id, projectName: offPlanProjects.projectName })
+      .from(offPlanProjects)
+      .where(
+        sql`${offPlanProjects.id} = ${project_id} AND ${offPlanProjects.brokerageId} = ${ctx.agentContext.brokerageId}`,
+      )
+      .limit(1);
+    if (!projectRows[0]) return { error: "project_not_found" };
+
+    // Pre-fill from lead.
+    const leadRows = await ctx.db
+      .select({ name: leads.name, phone: leads.phone, budgetMax: leads.budgetMax })
+      .from(leads)
+      .where(sql`${leads.id} = ${ctx.agentContext.leadId}`)
+      .limit(1);
+    const lead = leadRows[0];
+
+    const inserted = await ctx.db
+      .insert(expressionsOfInterest)
+      .values({
+        brokerageId: ctx.agentContext.brokerageId,
+        leadId: ctx.agentContext.leadId,
+        conversationId: ctx.agentContext.conversationId,
+        offPlanProjectId: project_id,
+        status: "collected",
+        fullName: lead?.name ?? null,
+        phone: lead?.phone ?? null,
+        email,
+        nationality,
+        preferredUnitType: preferred_unit_type,
+        preferredFloorPref: preferred_floor_pref,
+        budgetMax: lead?.budgetMax ?? null,
+      })
+      .returning({ id: expressionsOfInterest.id });
+
+    const eoiId = inserted[0]?.id;
+    if (!eoiId) return { error: "eoi_insert_failed" };
+
+    return {
+      eoi_id: eoiId,
+      project_id,
+      project_name: projectRows[0].projectName,
+      lead_email: email,
+      lead_nationality: nationality,
+      preferred_unit_type,
+      preferred_floor_pref,
     };
   },
 
@@ -958,6 +1030,25 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
         { id: "yes_viewing", title: "Yes, book it" },
         { id: "more_listings", title: "Show me others" },
         { id: "talk_human", title: "Talk to an agent" },
+      ],
+    });
+  },
+  // OFF-PLAN FLOW: after send_brochures, ask the lead if they want to register
+  // an EOI for a SPECIFIC project. Three buttons; selection_ids drive the
+  // next agent turn (eoi_yes → 4 questions + capture_eoi; eoi_more → re-prompt;
+  // eoi_no → escalate without EOI).
+  ask_eoi_interest: async (input, ctx) => {
+    const env = getEnv();
+    const { project_name } = input as { project_name?: string };
+    const display = (project_name ?? "this project").slice(0, 60);
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_EOI_INTEREST,
+      contentVariables: { "1": display },
+      bodySnapshot: `Want to register your interest in *${display}* with the developer? It locks the unit to you when this launches.`,
+      actions: [
+        { id: "eoi_yes", title: "Yes, register" },
+        { id: "eoi_more", title: "Tell me more" },
+        { id: "eoi_no", title: "Not right now" },
       ],
     });
   },

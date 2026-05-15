@@ -215,7 +215,7 @@ describe("notifyAgentViewingRequest", () => {
   it("skips Slack with descriptive reason when agent has no slack_user_id", async () => {
     mockedSendViewingConfirmationDm.mockClear();
     const args = VIEWING_ARGS("slack");
-    args.agent.slackUserId = null;
+    (args.agent as { slackUserId: string | null }).slackUserId = null;
     const r = await notifyAgentViewingRequest(args);
     expect(mockedSendViewingConfirmationDm).not.toHaveBeenCalled();
     expect(r.skipped[0]?.reason).toBe("agent has no slack_user_id");
@@ -233,7 +233,7 @@ describe("notifyAgentViewingCancelled", () => {
   it("skips silently when agent has no slack_user_id and channel='slack'", async () => {
     mockedPostToChannel.mockClear();
     const args = CANCEL_ARGS("slack");
-    args.agent.slackUserId = null;
+    (args.agent as { slackUserId: string | null }).slackUserId = null;
     await notifyAgentViewingCancelled(args);
     expect(mockedPostToChannel).not.toHaveBeenCalled();
   });

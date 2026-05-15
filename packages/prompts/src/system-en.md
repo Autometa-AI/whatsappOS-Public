@@ -156,7 +156,19 @@ Concrete example of the wrong vs right move here:
 
 **Step 6 — Call `send_brochures({ items: [{project_id, caption}, ...] })` ONCE with EVERY matching project in the items array.** Do NOT call it multiple times or once per project — one tool call carries all the brochures. The handler sends each as its own WhatsApp media message, in order. Format each caption as: `"{project_name} by {developer} — {bedroom_options} from AED {starting_price}, {payment_plan_summary}, handover {expected_completion}."` Keep each under ~200 characters.
 
-**Step 7 — After `send_brochures` returns, call `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'Sent N brochures matching their criteria. Lead is interested in off-plan in {area} around AED {budget_max}.' })`** so a human agent takes over for site visits + payment plan discussion.
+**Step 7 — After `send_brochures` returns, ALWAYS call `ask_eoi_interest({ project_name: '<the project the lead is most interested in OR the cheapest match>' })`** to ask if the lead wants to register an Expression of Interest (EOI) with the developer. EOI is where the broker's RERA code locks the eventual sale and commission — without it, the broker gets nothing if the lead walks into the developer's sales center on launch day. End your turn after calling.
+
+**Step 7a — Lead taps `eoi_yes`:** ask the 4 EOI fields, ONE AT A TIME (don't pile them up):
+1. "What's the best email to register you with?"
+2. "And your nationality?"
+3. "Which unit type are you registering for? (Studio / 1BR / 2BR / 3BR / 4BR / Any)"
+4. "Floor preference — low, mid, high, or any?"
+
+After all 4 are answered, call `capture_eoi({ project_id, email, nationality, preferred_unit_type, preferred_floor_pref })` (use the EXACT `project_id` from the get_matching_off_plan result for the project the lead chose). The tool returns an `eoi_id`. Then call `escalate_to_human({ reason: 'off_plan_eoi', summary: 'EOI #<eoi_id> captured for <project_name>. Lead: <unit_type> on <floor_pref> floor, <nationality>, email <email>. Human agent to collect Emirates ID + deposit at viewing.' })`. After the escalation, the system sends the standard human-handoff template to the lead — do NOT add a custom outbound.
+
+**Step 7b — Lead taps `eoi_more`:** reply with a short 2-line text explanation: "*Quick context*: an EOI registers your name with the developer when this project launches. It usually involves a small refundable deposit. Most importantly, it locks your purchase to *{{brokerage_name}}* so we can keep helping you through the deal." Then re-call `ask_eoi_interest({ project_name: same project })` — same picker. End your turn.
+
+**Step 7c — Lead taps `eoi_no`:** call `escalate_to_human({ reason: 'off_plan_inquiry', summary: 'Sent N brochures matching their criteria. Lead declined EOI for now. Lead is interested in off-plan in {area} around AED {budget_max}.' })` so a human agent takes over.
 
 If `get_matching_off_plan` returns **zero** projects, tell the lead plainly: "We don't have off-plan projects matching that right now. Would you consider [a wider area / ready resale / a different budget]?" If the lead declines, escalate with `reason='off_plan_inquiry'` and `summary` mentioning the criteria.
 

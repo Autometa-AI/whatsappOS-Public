@@ -501,6 +501,66 @@ export const offPlanProjects = pgTable(
   ],
 );
 
+// Expressions of Interest (EOI) for off-plan projects. Captured by the WA
+// bot's off-plan flow after send_brochures + ask_eoi_interest. The bot
+// collects 4 fields (email, nationality, preferred_unit_type, preferred_
+// floor_pref); the human agent collects Emirates ID / passport / deposit
+// at the viewing. The brokerage's RERA permit (auto-pulled from
+// brokerages.rera_permit) goes on the developer-facing EOI export, which
+// is what locks the broker's commission attribution.
+//
+// See ARCHITECTURE.md § EOI capture.
+export const expressionsOfInterest = pgTable(
+  "expressions_of_interest",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    brokerageId: uuid("brokerage_id")
+      .notNull()
+      .references(() => brokerages.id, { onDelete: "cascade" }),
+    leadId: uuid("lead_id")
+      .notNull()
+      .references(() => leads.id, { onDelete: "cascade" }),
+    conversationId: uuid("conversation_id").references(() => conversations.id, {
+      onDelete: "set null",
+    }),
+    offPlanProjectId: uuid("off_plan_project_id")
+      .notNull()
+      .references(() => offPlanProjects.id, { onDelete: "restrict" }),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "set null" }),
+    status: text("status", {
+      enum: ["collected", "submitted", "confirmed", "rejected", "withdrawn"],
+    })
+      .notNull()
+      .default("collected"),
+    fullName: text("full_name"),
+    phone: text("phone"),
+    email: text("email"),
+    nationality: text("nationality"),
+    preferredUnitType: text("preferred_unit_type"),
+    preferredFloorPref: text("preferred_floor_pref"),
+    budgetMax: numeric("budget_max"),
+    emiratesIdCollected: boolean("emirates_id_collected").default(false),
+    passportCollected: boolean("passport_collected").default(false),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    developerResponseAt: timestamp("developer_response_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("expressions_of_interest_brokerage_status_idx").on(
+      t.brokerageId,
+      t.status,
+      sql`${t.createdAt} DESC`,
+    ),
+    index("expressions_of_interest_lead_idx").on(t.leadId),
+    index("expressions_of_interest_project_idx").on(t.offPlanProjectId, t.status),
+    check(
+      "expressions_of_interest_status_check",
+      sql`${t.status} IN ('collected','submitted','confirmed','rejected','withdrawn')`,
+    ),
+  ],
+);
+
 // ============ VIEWINGS ============
 
 export const viewings = pgTable(

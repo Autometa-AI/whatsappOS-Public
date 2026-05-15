@@ -187,6 +187,26 @@ const templates: ContentTemplate[] = [
   },
   ...makeViewingDateTemplates(),
   ...makeViewingTimeTemplates(),
+  // EOI capture — off-plan flow. After send_brochures, the bot asks the
+  // lead to register interest with the developer for a specific project.
+  // Variable {{1}} is the project's display name (e.g. "Marina Shores").
+  // Selection_ids: eoi_yes / eoi_more / eoi_no — see system prompt off-plan
+  // flow Steps 7+ for what each button triggers.
+  {
+    friendly_name: "eoi_interest_picker",
+    language: "en",
+    variables: { "1": "Marina Shores" },
+    types: {
+      "twilio/quick-reply": {
+        body: "Want to register your interest in *{{1}}* with the developer? It locks the unit to you when this launches.",
+        actions: [
+          { id: "eoi_yes", title: "Yes, register" },
+          { id: "eoi_more", title: "Tell me more" },
+          { id: "eoi_no", title: "Not right now" },
+        ],
+      },
+    },
+  },
   // ===========================================================================
   // Operator-facing templates (Slack → WhatsApp transition, locked decision #8)
   //
