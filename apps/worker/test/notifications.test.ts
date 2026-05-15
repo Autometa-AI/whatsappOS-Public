@@ -1,4 +1,25 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+// Set required env BEFORE importing notifications.ts (which calls getEnv()).
+const baseEnv = {
+  DATABASE_URL: "postgres://u:p@h:5432/db",
+  SUPABASE_URL: "https://abc.supabase.co",
+  SUPABASE_SERVICE_ROLE_KEY: "eyJabc",
+  SUPABASE_ANON_KEY: "eyJanon",
+  ANTHROPIC_API_KEY: "sk-ant-x",
+  TWILIO_ACCOUNT_SID: "ACx",
+  TWILIO_AUTH_TOKEN: "tok",
+  TWILIO_WHATSAPP_FROM: "whatsapp:+14155238886",
+  REDIS_URL: "rediss://default:p@h.upstash.io:6379",
+  SLACK_BOT_TOKEN: "xoxb-x",
+  SLACK_SIGNING_SECRET: "sec",
+  SLACK_LEADS_CHANNEL_ID: "C123",
+  SLACK_ADMIN_CHANNEL_ID: "C456",
+};
+beforeAll(() => {
+  for (const [k, v] of Object.entries(baseEnv)) process.env[k] = v;
+});
+
 import {
   type NotificationChannel,
   notifyAgentViewingCancelled,
@@ -10,9 +31,9 @@ import {
 
 /**
  * Unit tests for the notifications.ts routing logic. The Slack senders
- * (postToChannel + sendViewingConfirmationDm) are mocked; we just want
- * to assert that the routing decision is correct for each
- * notification_channel value.
+ * (postToChannel + sendViewingConfirmationDm) and the WA sender
+ * (sendOperatorTemplate) are mocked; we just want to assert that the
+ * routing decision is correct for each notification_channel value.
  */
 
 vi.mock("../src/lib/slack", () => ({
@@ -20,10 +41,16 @@ vi.mock("../src/lib/slack", () => ({
   sendViewingConfirmationDm: vi.fn(async () => ({ channel: "U_AGENT", ts: "1.0" })),
 }));
 
+vi.mock("../src/lib/wa-operator-send", () => ({
+  sendOperatorTemplate: vi.fn(async () => ({ twilioSid: "SM_test_wa", error: null })),
+}));
+
 import { postToChannel, sendViewingConfirmationDm } from "../src/lib/slack";
+import { sendOperatorTemplate } from "../src/lib/wa-operator-send";
 
 const mockedPostToChannel = vi.mocked(postToChannel);
 const mockedSendViewingConfirmationDm = vi.mocked(sendViewingConfirmationDm);
+const mockedSendOperatorTemplate = vi.mocked(sendOperatorTemplate);
 
 function fakeDb() {
   return {
@@ -160,12 +187,29 @@ describe("notifyAgentViewingRequest", () => {
     expect(r.delivered.find((d) => d.channel === "slack")).toBeDefined();
   });
 
-  it("returns wa_branch_not_yet_wired_day4 when channel='whatsapp'", async () => {
+  it("returns wa_template_sid_missing when channel='whatsapp' and SID env unset", async () => {
+    // baseEnv intentionally does not set TWILIO_CONTENT_SID_AGENT_VIEWING_CONFIRM;
+    // notifications.ts treats that as "Meta hasn't approved yet" and audit-logs.
     mockedSendViewingConfirmationDm.mockClear();
     const r = await notifyAgentViewingRequest(VIEWING_ARGS("whatsapp"));
     expect(mockedSendViewingConfirmationDm).not.toHaveBeenCalled();
     const skipped = r.skipped.find((s) => s.channel === "whatsapp");
-    expect(skipped?.reason).toBe("wa_branch_not_yet_wired_day4");
+    expect(skipped?.reason).toBe("wa_template_sid_missing");
+  });
+
+  it("calls sendOperatorTemplate when channel='whatsapp' and SID is set", async () => {
+    process.env.TWILIO_CONTENT_SID_AGENT_VIEWING_CONFIRM = "HX_test_sid";
+    // resetEnvCache so the next getEnv() picks up the new var
+    const { resetEnvCache } = await import("@whatsappos/shared");
+    resetEnvCache();
+    mockedSendOperatorTemplate.mockClear();
+    const r = await notifyAgentViewingRequest(VIEWING_ARGS("whatsapp"));
+    expect(mockedSendOperatorTemplate).toHaveBeenCalledTimes(1);
+    expect(mockedSendOperatorTemplate.mock.calls[0]?.[0].contentSid).toBe("HX_test_sid");
+    expect(mockedSendOperatorTemplate.mock.calls[0]?.[0].toPhone).toBe("+971500000002");
+    expect(r.delivered.find((d) => d.channel === "whatsapp")?.ref).toBe("SM_test_wa");
+    process.env.TWILIO_CONTENT_SID_AGENT_VIEWING_CONFIRM = undefined;
+    resetEnvCache();
   });
 
   it("skips Slack with descriptive reason when agent has no slack_user_id", async () => {

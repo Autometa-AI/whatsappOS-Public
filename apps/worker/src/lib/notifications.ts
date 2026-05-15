@@ -1,6 +1,7 @@
-import { type Database, auditLog, brokerages, eq, sql } from "@whatsappos/db";
-import type { Logger } from "@whatsappos/shared";
+import { type Database, auditLog, brokerages, eq, sql, viewingConfirmations } from "@whatsappos/db";
+import { type Logger, getEnv } from "@whatsappos/shared";
 import { postToChannel, sendViewingConfirmationDm } from "./slack";
+import { sendOperatorTemplate } from "./wa-operator-send";
 
 /**
  * Notification routing — the front door for every operator-facing message
@@ -145,17 +146,53 @@ export async function notifyAgentViewingRequest(
   }
 
   if (want("whatsapp")) {
-    // TODO Day 4: send Twilio Content template `agent_viewing_confirm` with
-    // 4 quick-reply buttons (Confirm / Suggest new time / Reject / Reassign)
-    // to args.agent.phone via sendWhatsAppTwoPhase. ButtonPayloads carry the
-    // viewing_id so apps/worker/src/agent/agent-actions.ts can resolve.
-    await auditNotificationGap(args.db, args.routing, {
-      kind: "agent_viewing_request",
-      reason: "wa_branch_not_yet_wired_day4",
-      viewingId: args.viewing.id,
-      agentId: args.agent.id,
-    });
-    result.skipped.push({ channel: "whatsapp", reason: "wa_branch_not_yet_wired_day4" });
+    const sid = getEnv().TWILIO_CONTENT_SID_AGENT_VIEWING_CONFIRM;
+    if (!sid) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "agent_viewing_request",
+        reason: "wa_template_sid_missing",
+        envVar: "TWILIO_CONTENT_SID_AGENT_VIEWING_CONFIRM",
+        viewingId: args.viewing.id,
+        agentId: args.agent.id,
+      });
+      result.skipped.push({ channel: "whatsapp", reason: "wa_template_sid_missing" });
+    } else if (!args.agent.phone) {
+      result.skipped.push({ channel: "whatsapp", reason: "agent has no phone" });
+    } else {
+      const send = await sendOperatorTemplate({
+        toPhone: args.agent.phone,
+        contentSid: sid,
+        contentVariables: {
+          "1": args.lead.name ?? "Anonymous",
+          "2": args.listing.title,
+          "3": args.listing.area,
+          "4": formatLocalScheduled(args.viewing.scheduledAt, args.timezone),
+          "5": args.listing.transaction === "rent" ? "Rent" : "Sale",
+          "6": `AED ${args.listing.priceAed.toLocaleString()}`,
+        },
+        log: args.log,
+      });
+      if (send.error) {
+        result.skipped.push({ channel: "whatsapp", reason: `twilio: ${send.error}` });
+      } else {
+        // Store the Twilio MessageSid on viewing_confirmations so
+        // agent-actions.ts can resolve viewing_id from
+        // OriginalRepliedMessageSid when the agent taps a button.
+        try {
+          await args.db
+            .update(viewingConfirmations)
+            .set({ providerMessageId: send.twilioSid })
+            .where(eq(viewingConfirmations.viewingId, args.viewing.id));
+        } catch (err) {
+          args.log?.warn("failed to store provider_message_id (send already succeeded)", {
+            viewing_id: args.viewing.id,
+            twilio_sid: send.twilioSid,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        }
+        result.delivered.push({ channel: "whatsapp", ref: send.twilioSid });
+      }
+    }
   }
 
   if (args.routing.notificationChannel === "none") {
@@ -210,13 +247,29 @@ export async function notifyLeadEscalation(args: LeadEscalationArgs): Promise<vo
   }
 
   if (want("whatsapp")) {
-    // TODO Day 4: send Twilio Content template `lead_escalation_alert` with
-    // condensed text version of args.text + dashboard link to args.routing.brokerPhone.
-    await auditNotificationGap(args.db, args.routing, {
-      kind: "lead_escalation",
-      reason: "wa_branch_not_yet_wired_day4",
-      escalationReason: args.reason,
-    });
+    const sid = getEnv().TWILIO_CONTENT_SID_LEAD_ESCALATION_ALERT;
+    if (!sid) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "lead_escalation",
+        reason: "wa_template_sid_missing",
+        envVar: "TWILIO_CONTENT_SID_LEAD_ESCALATION_ALERT",
+        escalationReason: args.reason,
+      });
+    } else if (!args.routing.brokerPhone) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "lead_escalation",
+        reason: "broker_phone_missing",
+        escalationReason: args.reason,
+      });
+    } else {
+      const vars = extractEscalationVariables(args);
+      await sendOperatorTemplate({
+        toPhone: args.routing.brokerPhone,
+        contentSid: sid,
+        contentVariables: vars,
+        log: args.log,
+      });
+    }
   }
 
   if (args.routing.notificationChannel === "none") {
@@ -266,13 +319,27 @@ export async function notifyPiiDeletionRequest(args: PiiDeletionRequestArgs): Pr
   }
 
   if (want("whatsapp")) {
-    // TODO Day 4: send Twilio Content template `pii_deletion_approval` with
-    // Approve/Hold quick-reply buttons to args.routing.brokerPhone (which is
-    // the admin's phone).
-    await auditNotificationGap(args.db, args.routing, {
-      kind: "pii_deletion_request",
-      reason: "wa_branch_not_yet_wired_day4",
-    });
+    const sid = getEnv().TWILIO_CONTENT_SID_PII_DELETION_APPROVAL;
+    if (!sid) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "pii_deletion_request",
+        reason: "wa_template_sid_missing",
+        envVar: "TWILIO_CONTENT_SID_PII_DELETION_APPROVAL",
+      });
+    } else if (!args.routing.brokerPhone) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "pii_deletion_request",
+        reason: "broker_phone_missing",
+      });
+    } else {
+      const vars = extractPiiVariables(args);
+      await sendOperatorTemplate({
+        toPhone: args.routing.brokerPhone,
+        contentSid: sid,
+        contentVariables: vars,
+        log: args.log,
+      });
+    }
   }
 
   if (args.routing.notificationChannel === "none") {
@@ -325,13 +392,35 @@ export async function notifyOperationalAlert(args: OperationalAlertArgs): Promis
   }
 
   if (want("whatsapp")) {
-    // TODO Day 4: send Twilio Content template `broker_admin_alert` with
-    // args.text body to args.routing.brokerPhone.
-    await auditNotificationGap(args.db, args.routing, {
-      kind: "operational_alert",
-      reason: "wa_branch_not_yet_wired_day4",
-      destination: args.destination,
-    });
+    const sid = getEnv().TWILIO_CONTENT_SID_BROKER_ADMIN_ALERT;
+    if (!sid) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "operational_alert",
+        reason: "wa_template_sid_missing",
+        envVar: "TWILIO_CONTENT_SID_BROKER_ADMIN_ALERT",
+        destination: args.destination,
+      });
+    } else if (!args.routing.brokerPhone) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "operational_alert",
+        reason: "broker_phone_missing",
+        destination: args.destination,
+      });
+    } else {
+      const { title, body } = splitOperationalText(args.text);
+      const dashboardUrl =
+        process.env.RAILWAY_PUBLIC_URL ?? "https://whatsapp-os.example.com";
+      await sendOperatorTemplate({
+        toPhone: args.routing.brokerPhone,
+        contentSid: sid,
+        contentVariables: {
+          "1": title,
+          "2": body,
+          "3": dashboardUrl,
+        },
+        log: args.log,
+      });
+    }
   }
 
   if (args.routing.notificationChannel === "none") {
@@ -383,13 +472,37 @@ export async function notifyAgentViewingCancelled(args: AgentViewingCancelledArg
   }
 
   if (want("whatsapp")) {
-    // TODO Day 4: send WA freeform text to args.agent.phone (no template
-    // needed — agents have an open 24h session window via prior interactions).
-    await auditNotificationGap(args.db, args.routing, {
-      kind: "agent_viewing_cancelled",
-      reason: "wa_branch_not_yet_wired_day4",
-      agentId: args.agent.id,
-    });
+    // Reuse broker_admin_alert as the carrier template — it's a generic
+    // text-with-CTA shape that fits "Lead cancelled the viewing on X".
+    // No correlation needed (it's informational, no buttons).
+    const sid = getEnv().TWILIO_CONTENT_SID_BROKER_ADMIN_ALERT;
+    if (!sid) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "agent_viewing_cancelled",
+        reason: "wa_template_sid_missing",
+        envVar: "TWILIO_CONTENT_SID_BROKER_ADMIN_ALERT",
+        agentId: args.agent.id,
+      });
+    } else if (!args.agent.phone) {
+      await auditNotificationGap(args.db, args.routing, {
+        kind: "agent_viewing_cancelled",
+        reason: "agent_phone_missing",
+        agentId: args.agent.id,
+      });
+    } else {
+      const dashboardUrl =
+        process.env.RAILWAY_PUBLIC_URL ?? "https://whatsapp-os.example.com";
+      await sendOperatorTemplate({
+        toPhone: args.agent.phone,
+        contentSid: sid,
+        contentVariables: {
+          "1": "Viewing cancelled",
+          "2": args.text,
+          "3": dashboardUrl,
+        },
+        log: args.log,
+      });
+    }
   }
 
   if (args.routing.notificationChannel === "none") {
@@ -428,4 +541,123 @@ async function auditNotificationGap(
   }
   // Tell the type system we read sql so the import isn't dead.
   void sql;
+}
+
+// ============================================================================
+// WA template variable builders. Each helper extracts the right variables
+// from a notify* args object to fill the corresponding Twilio Content
+// template's {{1}}/{{2}}/etc. placeholders.
+//
+// Truncation matters: WhatsApp template variables have practical limits
+// (Meta rejects messages with vars >1024 chars; quick-reply button text is
+// 20 chars). We truncate to safe lengths and append "..." when needed.
+// ============================================================================
+
+function formatLocalScheduled(d: Date, timezone: string): string {
+  try {
+    return d.toLocaleString("en-GB", {
+      timeZone: timezone,
+      weekday: "short",
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  } catch {
+    return d.toISOString();
+  }
+}
+
+/**
+ * Extract WA variables for `lead_escalation_alert`. The Slack version
+ * sends a rich block-kit card; the WA template carries 4 vars (lead name,
+ * phone, reason, dashboard URL). We synthesize URL from the brokerage's
+ * dashboard route + lead phone (we don't always have lead phone in the
+ * args, so we fall back to a brokerage-level dashboard URL).
+ */
+function extractEscalationVariables(args: LeadEscalationArgs): Record<string, string> {
+  const dashboardOrigin =
+    process.env.RAILWAY_PUBLIC_URL ?? "https://whatsapp-os.example.com";
+  // Best-effort: try to pull lead name + phone from the Slack block fields.
+  // The Slack block shape we built in tool-handlers/pre-checks/run is
+  // `*Lead*\n{name}\n{phone}` in the first block field — we extract from the
+  // text. If the shape ever changes, this falls back to "Lead" / "(unknown)".
+  let leadName = "Lead";
+  let leadPhone = "(unknown)";
+  type Block = { type?: string; fields?: Array<{ type?: string; text?: string }> };
+  const blocks = args.blocks as Block[];
+  for (const b of blocks) {
+    if (b?.type === "section" && Array.isArray(b.fields)) {
+      for (const f of b.fields) {
+        if (typeof f?.text === "string" && f.text.startsWith("*Lead*")) {
+          // Format: "*Lead*\n{name}\n{phone}"
+          const lines = f.text.split("\n");
+          if (lines[1]) leadName = truncate(lines[1], 60);
+          if (lines[2]) leadPhone = truncate(lines[2], 30);
+        }
+      }
+    }
+  }
+  return {
+    "1": leadName,
+    "2": leadPhone,
+    "3": truncate(args.reason, 60),
+    "4": `${dashboardOrigin}/dashboard`,
+  };
+}
+
+/**
+ * Extract WA variables for `pii_deletion_approval`. Same Slack-block
+ * inspection trick — read lead name/phone + excerpt from the rich Slack
+ * card we already built.
+ */
+function extractPiiVariables(args: PiiDeletionRequestArgs): Record<string, string> {
+  let leadName = "Lead";
+  let leadPhone = "(unknown)";
+  let excerpt = "";
+  type Block = { type?: string; fields?: Array<{ type?: string; text?: string }> };
+  const blocks = args.blocks as Block[];
+  for (const b of blocks) {
+    if (b?.type === "section" && Array.isArray(b.fields)) {
+      for (const f of b.fields) {
+        if (typeof f?.text === "string") {
+          if (f.text.startsWith("*Lead*")) {
+            const lines = f.text.split("\n");
+            if (lines[1]) leadName = truncate(lines[1], 60);
+            if (lines[2]) leadPhone = truncate(lines[2], 30);
+          } else if (f.text.startsWith("*Excerpt*")) {
+            excerpt = truncate(f.text.replace(/^\*Excerpt\*\n/, ""), 280);
+          }
+        }
+      }
+    }
+  }
+  return {
+    "1": leadName,
+    "2": leadPhone,
+    "3": excerpt,
+  };
+}
+
+/**
+ * The operational alert helpers (cost-alert, daily-report, viewing-timeout)
+ * pass a single `text` field but the broker_admin_alert template needs
+ * title + body. Heuristic: split on the first "\n\n", or if absent, treat
+ * the whole text as body and use a generic title.
+ */
+function splitOperationalText(text: string): { title: string; body: string } {
+  const idx = text.indexOf("\n\n");
+  if (idx > 0 && idx < 60) {
+    return {
+      title: truncate(text.slice(0, idx), 60),
+      body: truncate(text.slice(idx + 2), 800),
+    };
+  }
+  return { title: "Operational alert", body: truncate(text, 800) };
+}
+
+function truncate(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return `${s.slice(0, max - 1)}…`;
 }
