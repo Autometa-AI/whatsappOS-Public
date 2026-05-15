@@ -64,6 +64,8 @@ const EnvSchema = z.object({
   // freeform within the WA session window opened by the template.
   TWILIO_CONTENT_SID_VIEWING_REMINDER_24H: z.string().startsWith("HX").optional(),
   TWILIO_CONTENT_SID_VIEWING_REMINDER_2H: z.string().startsWith("HX").optional(),
+  // Investor vs end-user qualification picker. Buy-ready flow only.
+  TWILIO_CONTENT_SID_INTENT_PICKER: z.string().startsWith("HX").optional(),
   // Operator-facing templates for the Slack → WhatsApp transition (locked
   // decision #8). Day 4 of the rip-out wires the WA branch of notifications.ts
   // to send these via sendWhatsAppTwoPhase. Optional because pre-Meta-approval

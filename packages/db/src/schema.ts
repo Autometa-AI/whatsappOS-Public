@@ -285,6 +285,11 @@ export const leads = pgTable(
     bedrooms: text("bedrooms"),
     timeline: text("timeline"),
     financing: text("financing"),
+    // Investor vs end-user qualification branch. Captured by the
+    // ask_intent picker early in BUY-READY qualification (skipped for
+    // rent + off-plan). Drives branched downstream prompts: investors
+    // want ROI/yield/payback questions; end-users want lifestyle.
+    intent: text("intent", { enum: ["invest", "live_in", "flip", "unspecified"] }),
     qualificationStatus: text("qualification_status", {
       enum: [
         "new",
@@ -318,6 +323,10 @@ export const leads = pgTable(
       sql`${t.lastMessageAt} DESC`,
     ),
     check("leads_preferred_language_check", sql`${t.preferredLanguage} IN ('en','ar','hi')`),
+    check(
+      "leads_intent_check",
+      sql`${t.intent} IS NULL OR ${t.intent} IN ('invest','live_in','flip','unspecified')`,
+    ),
     check(
       "leads_qualification_status_check",
       sql`${t.qualificationStatus} IN ('new','qualifying','qualified','disqualified','viewing_requested','booked','won','lost')`,

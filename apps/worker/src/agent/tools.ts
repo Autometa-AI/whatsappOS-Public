@@ -110,6 +110,12 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
         bedrooms: { type: "string" },
         timeline: { type: "string" },
         financing: { type: "string" },
+        intent: {
+          type: "string",
+          enum: ["invest", "live_in", "flip", "unspecified"],
+          description:
+            "Optional. The lead's purchase intent if they answered the ask_intent picker earlier in this conversation. live_in = end-user, invest = yield-focused, flip = short-hold flipper. Omit if not asked (rent or off-plan flow).",
+        },
       },
       required: ["budget_max", "area", "bedrooms", "timeline", "financing"],
     },
@@ -285,6 +291,12 @@ export const TOOLS: Anthropic.Messages.Tool[] = [
     name: "ask_transaction_type",
     description:
       "Show the lead a transaction-type picker (3 quick-reply buttons: 'Buy a ready property' / 'Rent a place' / 'Off-plan project'). USE THIS as the FIRST qualification question — instead of typing 'are you looking to buy or rent?' as free text. When the lead taps, their reply arrives with body text like 'Off-plan project' and a marker '(selection_id: off_plan)'. Possible selection_ids: 'buy_ready' (ready-property sale), 'rent', 'off_plan' (pre-launch / under-construction project). For off_plan: run the off-plan flow — gather area + budget (use ask_budget_range) + completion_window, then call get_matching_off_plan, then send_brochure for each match (up to 3), then escalate_to_human with reason='off_plan_inquiry'. Do NOT ask off-plan leads about bedrooms / timeline-to-move / financing — those questions are wrong for projects that hand over months or years out. For buy_ready and rent: continue normal qualification (area, budget, bedrooms, timeline, financing).",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "ask_intent",
+    description:
+      "BUY-READY FLOW ONLY (skip for rent and off-plan). Show the lead a 3-button picker asking what they're buying for: 'Live in it' / 'Investment / rental yield' / 'Flip / short hold'. USE THIS as the SECOND qualification step (after ask_transaction_type returned 'buy_ready', BEFORE bedrooms / area / budget). Selection_ids: 'live_in', 'invest', 'flip'.\n\nWhy: investors and end-users want very different signals. Asking the same generic 'how many bedrooms?' to a yield-focused investor immediately reads as a generic chatbot. With this branch, the bot can ask end-users about lifestyle (commute, schools, gym, school district) and ask investors about ROI %, expected yield, target payback years, exit horizon. End your turn after calling.",
     input_schema: { type: "object", properties: {} },
   },
   {

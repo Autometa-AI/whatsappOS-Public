@@ -187,6 +187,23 @@ const templates: ContentTemplate[] = [
   },
   ...makeViewingDateTemplates(),
   ...makeViewingTimeTemplates(),
+  // Investor vs end-user qualification picker. Buy-ready flow only.
+  // Sent right after ask_transaction_type if transaction='buy_ready';
+  // skipped for rent + off-plan. Selection_ids: live_in / invest / flip.
+  {
+    friendly_name: "intent_picker",
+    language: "en",
+    types: {
+      "twilio/quick-reply": {
+        body: "And are you buying to live in, invest, or flip?",
+        actions: [
+          { id: "live_in", title: "Live in it" },
+          { id: "invest", title: "Investment / yield" },
+          { id: "flip", title: "Flip / short hold" },
+        ],
+      },
+    },
+  },
   // Viewing reconfirmation reminders. Sent to LEAD by the
   // viewing-reconfirmation cron, 24h and 2h before scheduled_at.
   // Variables: {{1}} agent name, {{2}} listing title, {{3}} formatted

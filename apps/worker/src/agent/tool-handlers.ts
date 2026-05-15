@@ -432,6 +432,13 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     const bedrooms = String(raw.bedrooms ?? "").trim();
     const timeline = String(raw.timeline ?? "").trim();
     const financing = String(raw.financing ?? "").trim();
+    const intentRaw = String(raw.intent ?? "").trim().toLowerCase();
+    const intent: "invest" | "live_in" | "flip" | "unspecified" | null =
+      intentRaw === "invest" || intentRaw === "live_in" || intentRaw === "flip"
+        ? intentRaw
+        : intentRaw === "" || intentRaw === "null" || intentRaw === "undefined"
+          ? null
+          : "unspecified";
 
     if (budget_max == null) {
       return { error: "missing_required_field", reason: "budget_max is required" };
@@ -459,6 +466,7 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
         timeline,
         financing,
         qualificationStatus: "qualified",
+        ...(intent !== null ? { intent } : {}),
       })
       .where(sql`${leads.id} = ${ctx.agentContext.leadId}`);
     return { qualified: true, lead_id: ctx.agentContext.leadId };
@@ -956,6 +964,18 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
         { id: "buy_ready", title: "Buy a ready property" },
         { id: "rent", title: "Rent a place" },
         { id: "off_plan", title: "Off-plan project" },
+      ],
+    });
+  },
+  ask_intent: async (_input, ctx) => {
+    const env = getEnv();
+    return sendPickerTemplate(ctx, {
+      contentSid: env.TWILIO_CONTENT_SID_INTENT_PICKER,
+      bodySnapshot: "And are you buying to live in, invest, or flip?",
+      actions: [
+        { id: "live_in", title: "Live in it" },
+        { id: "invest", title: "Investment / yield" },
+        { id: "flip", title: "Flip / short hold" },
       ],
     });
   },
