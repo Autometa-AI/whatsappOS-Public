@@ -4,7 +4,7 @@ import { QUEUE, createLogger, getEnv, redisConnectionFromUrl } from "@whatsappos
 import { Queue } from "bullmq";
 import { Hono } from "hono";
 import { logger as honoLogger } from "hono/logger";
-import { dashboardAuth } from "./lib/auth-middleware";
+import { dashboardAuth, tenancyGuard } from "./lib/auth-middleware";
 import { createChatRoute } from "./routes/chat";
 import { createDashboardRoute } from "./routes/dashboard";
 import { createDashboardMeRoute } from "./routes/dashboard-me";
@@ -87,6 +87,12 @@ export function buildApp(opts: { inboundQueue?: Queue; portalInboundQueue?: Queu
   // Auth gate — applies only to /dashboard/*. Lead-facing routes
   // (/twilio/*, /slack/*, /chat, /demo, /oauth/*, /health) stay open.
   app.use("/dashboard/*", dashboardAuth({ db }));
+  // Tenancy guard — runs after auth on every /dashboard/<slug>/* request.
+  // Verifies the URL slug matches the logged-in user's brokerage. Closes
+  // the cross-brokerage horizontal-privilege-escalation gap surfaced in
+  // the 2026-05-16 /cso audit. Must be registered AFTER dashboardAuth so
+  // c.var.user is set.
+  app.use("/dashboard/*", tenancyGuard());
   app.route("/", createDashboardMembersRoute({ db, log }));
   app.route("/", createDashboardMeRoute({ db, log }));
   app.route("/", createDashboardRoute({ db, log }));
