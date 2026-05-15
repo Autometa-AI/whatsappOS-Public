@@ -58,6 +58,12 @@ const EnvSchema = z.object({
   // EOI capture picker — off-plan flow only. After send_brochures, the bot
   // asks the lead to register interest in a specific project (3 buttons).
   TWILIO_CONTENT_SID_EOI_INTEREST: z.string().startsWith("HX").optional(),
+  // Viewing reconfirmation reminders. Lead-facing templates (utility category).
+  // 24h-before fires roughly 1 day before scheduled_at; 2h-before fires roughly
+  // 2h before. Both are text-only templates (no buttons) — leads can reply
+  // freeform within the WA session window opened by the template.
+  TWILIO_CONTENT_SID_VIEWING_REMINDER_24H: z.string().startsWith("HX").optional(),
+  TWILIO_CONTENT_SID_VIEWING_REMINDER_2H: z.string().startsWith("HX").optional(),
   // Operator-facing templates for the Slack → WhatsApp transition (locked
   // decision #8). Day 4 of the rip-out wires the WA branch of notifications.ts
   // to send these via sendWhatsAppTwoPhase. Optional because pre-Meta-approval

@@ -302,6 +302,10 @@ export const leads = pgTable(
     optedOut: boolean("opted_out").default(false),
     // H5: marker that PII has been anonymized; aggregate analytics still valid.
     piiDeletedAt: timestamp("pii_deleted_at", { withTimezone: true }),
+    // Lifetime no-show count. Incremented when an agent flips a viewing
+    // to status='no_show' from the dashboard (UX deferred). Bot can use
+    // this in future to deprioritize repeat no-shows.
+    noShowCount: integer("no_show_count").default(0),
     firstContactAt: timestamp("first_contact_at", { withTimezone: true }).default(sql`now()`),
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }).default(sql`now()`),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
@@ -604,6 +608,11 @@ export const viewings = pgTable(
     }),
     cancellationReason: text("cancellation_reason"),
     notes: text("notes"),
+    // Reconfirmation cron timestamps. Set when each reminder fires;
+    // null = not yet sent. Cron filters confirmed viewings whose
+    // scheduled_at is in the appropriate window AND timestamp is null.
+    reminder24hSentAt: timestamp("reminder_24h_sent_at", { withTimezone: true }),
+    reminder2hSentAt: timestamp("reminder_2h_sent_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
   },
   (t) => [
@@ -611,6 +620,12 @@ export const viewings = pgTable(
       "viewings_status_check",
       sql`${t.status} IN ('proposed','confirmed','rejected','rescheduled','completed','no_show','cancelled')`,
     ),
+    index("viewings_reminder_24h_pending_idx")
+      .on(t.scheduledAt)
+      .where(sql`${t.status} = 'confirmed' AND ${t.reminder24hSentAt} IS NULL`),
+    index("viewings_reminder_2h_pending_idx")
+      .on(t.scheduledAt)
+      .where(sql`${t.status} = 'confirmed' AND ${t.reminder2hSentAt} IS NULL`),
     check(
       "viewings_cancelled_by_check",
       sql`${t.cancelledBy} IS NULL OR ${t.cancelledBy} IN ('lead','agent','system','listing_status')`,

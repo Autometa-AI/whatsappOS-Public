@@ -10,6 +10,7 @@ import { startFollowupRunner } from "./workers/followup";
 import { startInboundWorker } from "./workers/inbound";
 import { startListingStatusRunner } from "./workers/listing-status";
 import { startPendingRecoveryRunner } from "./workers/pending-recovery";
+import { startViewingReconfirmationRunner } from "./workers/viewing-reconfirmation";
 import { startViewingTimeoutRunner } from "./workers/viewing-timeout";
 
 const env = getEnv();
@@ -54,6 +55,11 @@ if (import.meta.main) {
     db,
     log,
     intervalMs: 60_000,
+  });
+  const stopViewingReconfirmation = startViewingReconfirmationRunner({
+    db,
+    log,
+    intervalMs: 5 * 60_000,
   });
   const stopListingStatus = startListingStatusRunner({
     db,
@@ -114,6 +120,7 @@ if (import.meta.main) {
     log.info("worker shutdown initiated", { signal });
     stopRecovery();
     stopViewingTimeout();
+    stopViewingReconfirmation();
     stopListingStatus();
     stopFollowup();
     stopAiHealth();

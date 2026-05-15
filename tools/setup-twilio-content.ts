@@ -187,6 +187,30 @@ const templates: ContentTemplate[] = [
   },
   ...makeViewingDateTemplates(),
   ...makeViewingTimeTemplates(),
+  // Viewing reconfirmation reminders. Sent to LEAD by the
+  // viewing-reconfirmation cron, 24h and 2h before scheduled_at.
+  // Variables: {{1}} agent name, {{2}} listing title, {{3}} formatted
+  // local time (e.g. "Sat 31 May, 18:00 GST").
+  {
+    friendly_name: "viewing_reminder_24h",
+    language: "en",
+    variables: { "1": "Layla", "2": "Marina Promenade 2BR", "3": "Sat 31 May, 18:00 GST" },
+    types: {
+      "twilio/text": {
+        body: "Reminder: viewing tomorrow with {{1}} for *{{2}}* at {{3}}. Reply CANCEL if you can't make it; otherwise see you then.",
+      },
+    },
+  },
+  {
+    friendly_name: "viewing_reminder_2h",
+    language: "en",
+    variables: { "1": "Layla", "2": "Marina Promenade 2BR", "3": "18:00 GST" },
+    types: {
+      "twilio/text": {
+        body: "Quick check: still on for *{{2}}* at {{3}}? {{1}} will meet you there. Reply CANCEL if anything's changed.",
+      },
+    },
+  },
   // EOI capture — off-plan flow. After send_brochures, the bot asks the
   // lead to register interest with the developer for a specific project.
   // Variable {{1}} is the project's display name (e.g. "Marina Shores").
