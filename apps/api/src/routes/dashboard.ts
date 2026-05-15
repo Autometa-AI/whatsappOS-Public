@@ -52,6 +52,8 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
   route.get("/dashboard/:slug/eois", requireRole("admin"));
   route.post("/dashboard/:slug/eois/:id", requireRole("admin"));
   route.get("/dashboard/:slug/eois/export.csv", requireRole("admin"));
+  route.post("/dashboard/:slug/viewings/:id/mark-completed", requireRole("admin", "agent"));
+  route.post("/dashboard/:slug/viewings/:id/mark-no-show", requireRole("admin", "agent"));
   route.get("/dashboard/:slug/settings", requireRole("admin"));
   route.post("/dashboard/:slug/settings", requireRole("admin"));
   route.get("/dashboard/:slug/activity", requireRole("admin"));
@@ -455,6 +457,46 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
       return c.html(eoiListHtml(data!, isDevMode(c.req.raw), null, error), 400);
     }
     return c.redirect(`/dashboard/${encodeURIComponent(slug)}/eois?ok=eoi-updated`, 303);
+  });
+
+  // Mark a past confirmed viewing as completed. Updates status; does NOT
+  // touch leads.no_show_count.
+  route.post("/dashboard/:slug/viewings/:id/mark-completed", async (c) => {
+    const slug = c.req.param("slug");
+    const id = c.req.param("id");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    await deps.db.execute(
+      sql`UPDATE viewings
+          SET status = 'completed', updated_at = now()
+          WHERE id = ${id}::uuid AND brokerage_id = ${brok.id}::uuid AND status = 'confirmed'`,
+    );
+    return c.redirect(`/dashboard/${encodeURIComponent(slug)}?ok=viewing-completed`, 303);
+  });
+
+  // Mark a past confirmed viewing as no-show. Increments leads.no_show_count
+  // so future scoring / deprioritization logic can use it.
+  route.post("/dashboard/:slug/viewings/:id/mark-no-show", async (c) => {
+    const slug = c.req.param("slug");
+    const id = c.req.param("id");
+    const brok = await loadBrokerageHeader(deps.db, slug);
+    if (!brok) return c.html(notFoundPage(slug), 404);
+    await deps.db.transaction(async (tx) => {
+      const rows = (await tx.execute<{ lead_id: string }>(
+        sql`UPDATE viewings
+            SET status = 'no_show', updated_at = now()
+            WHERE id = ${id}::uuid AND brokerage_id = ${brok.id}::uuid AND status = 'confirmed'
+            RETURNING lead_id`,
+      )) as unknown as Array<{ lead_id: string }>;
+      const leadId = rows[0]?.lead_id;
+      if (leadId) {
+        await tx.execute(
+          sql`UPDATE leads SET no_show_count = COALESCE(no_show_count, 0) + 1
+              WHERE id = ${leadId}::uuid`,
+        );
+      }
+    });
+    return c.redirect(`/dashboard/${encodeURIComponent(slug)}?ok=viewing-no-show`, 303);
   });
 
   // CSV export — all EOIs (or filtered by ?status=). Includes the
@@ -1017,6 +1059,17 @@ interface DashboardSummary {
   openEscalations: number;
   viewingsAwaitingConfirmation: number;
   leadsStaleOver1h: number;
+  // Past confirmed viewings whose scheduled_at is in the past but agent
+  // hasn't marked completed or no_show yet. Surfaces a small attention
+  // card on the dashboard for the human agent to close out.
+  pastViewingsNeedingOutcome: Array<{
+    id: string;
+    scheduledAt: string;
+    leadName: string | null;
+    leadPhone: string;
+    listingTitle: string;
+    agentName: string | null;
+  }>;
   trend: Array<{ date: string; leakRate: number | null; leadsReceived: number }>;
   recentLeads: LeadRow[];
   searchQuery: string;
@@ -1231,6 +1284,36 @@ async function loadSummary(
     leads_stale: number;
   }>;
 
+  // Past confirmed viewings whose scheduled_at + 2h has passed and the
+  // agent hasn't updated status. Bounded to 30 days back so old stale
+  // viewings don't dominate the attention list.
+  const pastViewingsRows = (await db.execute<{
+    id: string;
+    scheduled_at: Date;
+    lead_name: string | null;
+    lead_phone: string;
+    listing_title: string;
+    agent_name: string | null;
+  }>(
+    sql`
+      SELECT v.id, v.scheduled_at,
+             ld.name AS lead_name, ld.phone AS lead_phone,
+             l.title AS listing_title,
+             ag.name AS agent_name
+      FROM viewings v
+      INNER JOIN brokerages b ON b.id = v.brokerage_id
+      INNER JOIN leads ld ON ld.id = v.lead_id
+      INNER JOIN listings l ON l.id = v.listing_id
+      LEFT JOIN agents ag ON ag.id = v.agent_id
+      WHERE b.slug = ${slug}
+        AND v.status = 'confirmed'
+        AND v.scheduled_at < now() - interval '2 hours'
+        AND v.scheduled_at > now() - interval '30 days'
+      ORDER BY v.scheduled_at DESC
+      LIMIT 20
+    `,
+  )) as unknown as Array<Record<string, unknown>>;
+
   return {
     brokerageName: String(row.name),
     brokerageSlug: String(row.slug),
@@ -1249,6 +1332,14 @@ async function loadSummary(
     openEscalations: Number(liveRows[0]?.open_escalations ?? 0),
     viewingsAwaitingConfirmation: Number(liveRows[0]?.viewings_awaiting ?? 0),
     leadsStaleOver1h: Number(liveRows[0]?.leads_stale ?? 0),
+    pastViewingsNeedingOutcome: pastViewingsRows.map((r) => ({
+      id: String(r.id),
+      scheduledAt: r.scheduled_at instanceof Date ? r.scheduled_at.toISOString() : String(r.scheduled_at),
+      leadName: (r.lead_name as string | null) ?? null,
+      leadPhone: String(r.lead_phone),
+      listingTitle: String(r.listing_title),
+      agentName: (r.agent_name as string | null) ?? null,
+    })),
     searchQuery,
     filter,
     trend: trendRows.map((r) => ({
@@ -1329,6 +1420,51 @@ function dashboardHtml(s: DashboardSummary, devMode: boolean, role: Role = "admi
   if (s.viewingsAwaitingConfirmation > 0) {
     attentionItems.push(
       `<a class="attention-item" href="#"><span class="attention-icon" style="background: var(--brand-soft); color: var(--brand);">⏰</span><div><div class="attention-text">${s.viewingsAwaitingConfirmation} ${s.viewingsAwaitingConfirmation === 1 ? "viewing" : "viewings"} waiting for confirmation</div><div class="attention-sub">Check Slack to confirm or reschedule.</div></div></a>`,
+    );
+  }
+  if (s.pastViewingsNeedingOutcome.length > 0) {
+    const items = s.pastViewingsNeedingOutcome
+      .slice(0, 6)
+      .map((v) => {
+        const when = (() => {
+          try {
+            return new Date(v.scheduledAt).toLocaleString("en-GB", {
+              weekday: "short",
+              day: "2-digit",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            });
+          } catch {
+            return v.scheduledAt.slice(0, 16);
+          }
+        })();
+        return `<div style="display: flex; gap: 0.5rem; align-items: center; padding: 0.5rem 0.75rem; background: var(--bg-alt); border-radius: 8px; margin-bottom: 0.375rem;">
+          <div style="flex: 1; min-width: 0; font-size: 0.875rem;">
+            <div style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(v.leadName ?? "Anonymous")} @ ${escapeHtml(v.listingTitle)}</div>
+            <div style="color: var(--ink-soft); font-size: 0.75rem;">${escapeHtml(when)} · ${escapeHtml(v.agentName ?? "unassigned")}</div>
+          </div>
+          <form method="POST" action="/dashboard/${slugEnc}/viewings/${escapeHtml(v.id)}/mark-completed" style="margin: 0;">
+            <button type="submit" class="btn-secondary" style="padding: 0.25rem 0.625rem; font-size: 0.75rem;">Completed</button>
+          </form>
+          <form method="POST" action="/dashboard/${slugEnc}/viewings/${escapeHtml(v.id)}/mark-no-show" style="margin: 0;">
+            <button type="submit" class="btn-secondary" style="padding: 0.25rem 0.625rem; font-size: 0.75rem; color: var(--amber); border-color: var(--amber);">No-show</button>
+          </form>
+        </div>`;
+      })
+      .join("");
+    attentionItems.push(
+      `<div class="attention-item" style="flex-direction: column; align-items: stretch; padding: 0.75rem;">
+        <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem;">
+          <span class="attention-icon" style="background: var(--brand-soft); color: var(--brand);">📅</span>
+          <div>
+            <div class="attention-text">${s.pastViewingsNeedingOutcome.length} past ${s.pastViewingsNeedingOutcome.length === 1 ? "viewing" : "viewings"} need an outcome</div>
+            <div class="attention-sub">Tap <b>Completed</b> if the lead showed up, or <b>No-show</b> if they didn't (increments their no-show count for future deprioritization).</div>
+          </div>
+        </div>
+        ${items}
+      </div>`,
     );
   }
   const attentionBanner =
@@ -2886,6 +3022,8 @@ interface ListingsListData {
     rentPeriod: string | null;
     status: string;
     agentName: string | null;
+    /** RERA Trakheesi permit. When null, the listings grid renders a warning badge. */
+    trakheesiPermit: string | null;
   }>;
 }
 
@@ -2915,7 +3053,7 @@ async function loadListingsList(
   }>(
     sql`
       SELECT l.id, l.title, l.area, l.bedrooms, l.bathrooms::text, l.sqft, l.price_aed::text,
-             l.transaction, l.rent_period, l.status, ag.name AS agent_name
+             l.transaction, l.rent_period, l.status, l.trakheesi_permit, ag.name AS agent_name
       FROM listings l
       LEFT JOIN agents ag ON ag.id = l.agent_id
       WHERE l.brokerage_id = ${brok[0].id}
@@ -2948,6 +3086,7 @@ async function loadListingsList(
       rentPeriod: (r.rent_period as string | null) ?? null,
       status: String(r.status),
       agentName: (r.agent_name as string | null) ?? null,
+      trakheesiPermit: (r.trakheesi_permit as string | null) ?? null,
     })),
   };
 }
@@ -3137,7 +3276,7 @@ function listingsHtml(
               .map(
                 (l) => `<tr>
                 <td style="padding-left: 1rem;">
-                  <div style="font-weight: 600;">${escapeHtml(l.title)}</div>
+                  <div style="font-weight: 600;">${escapeHtml(l.title)}${l.trakheesiPermit ? "" : ` <span title="No RERA Trakheesi permit set. Dubai DLD requires this on every property advertisement. Bot still describes the listing but compliance is on the brokerage." style="margin-left: 0.25rem; font-size: 0.6875rem; padding: 0.0625rem 0.375rem; background: var(--amber-bg, #FEF3C7); color: var(--amber, #B45309); border-radius: 999px; font-weight: 500; vertical-align: middle;">⚠ no Trakheesi</span>`}</div>
                   <div style="color: var(--muted); font-size: 0.75rem;">${l.sqft ? `${l.sqft} sqft` : ""}${l.bathrooms ? `${l.sqft ? " · " : ""}${l.bathrooms} bath` : ""} · ${escapeHtml(l.status)}</div>
                 </td>
                 <td>${escapeHtml(l.area)}</td>
