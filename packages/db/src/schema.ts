@@ -232,6 +232,11 @@ export const listings = pgTable(
     furnished: boolean("furnished"),
     petPolicy: text("pet_policy"),
     schoolDistrictInfo: text("school_district_info"),
+    // RERA Trakheesi permit number — Dubai DLD requires this on every
+    // property advertisement (incl. WhatsApp marketing). Nullable for
+    // graceful degradation: bot still describes listings without it but
+    // admin sees a warning in the listings grid.
+    trakheesiPermit: text("trakheesi_permit"),
     embedding: vector("embedding", { dimensions: 1536 }),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`now()`),
     updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`),

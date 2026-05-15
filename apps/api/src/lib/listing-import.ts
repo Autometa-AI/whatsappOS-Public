@@ -39,6 +39,7 @@ export interface PreparedListingRow {
     parkingSpaces: number | null;
     listingUrl: string | null;
     status: "active" | "reserved" | "sold" | "off_market";
+    trakheesiPermit: string | null;
   };
   warnings: string[];
 }
@@ -175,12 +176,12 @@ export async function commitImport(
         sql`INSERT INTO listings (brokerage_id, ref_no, title, area, building, bedrooms,
                                    bathrooms, sqft, price_aed, transaction, rent_period,
                                    description, agent_id, furnished, parking_spaces,
-                                   listing_url, status)
+                                   listing_url, status, trakheesi_permit)
             VALUES (${brokerageId}::uuid, ${v.refNo}, ${v.title}, ${v.area}, ${v.building},
                     ${v.bedrooms}, ${v.bathrooms}, ${v.sqft}, ${v.priceAed}, ${v.transaction},
                     ${v.transaction === "rent" ? v.rentPeriod : null}, ${v.description},
                     ${v.agentId ? sql`${v.agentId}::uuid` : null}, ${v.furnished},
-                    ${v.parkingSpaces}, ${v.listingUrl}, ${v.status})`,
+                    ${v.parkingSpaces}, ${v.listingUrl}, ${v.status}, ${v.trakheesiPermit})`,
       );
     }
   });
@@ -306,6 +307,7 @@ function prepareRow(
       parkingSpaces: parking === "bad" ? null : parking,
       listingUrl: get("listing_url") || null,
       status,
+      trakheesiPermit: get("trakheesi_permit") || null,
     },
     warnings,
   };

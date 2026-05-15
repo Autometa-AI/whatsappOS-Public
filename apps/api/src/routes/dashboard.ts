@@ -836,6 +836,7 @@ interface ListingEditRow {
   furnished: boolean;
   parkingSpaces: number | null;
   status: string;
+  trakheesiPermit: string | null;
 }
 
 async function loadListingForEdit(
@@ -862,7 +863,7 @@ async function loadListingForEdit(
   }>(
     sql`SELECT id, title, area, building, bedrooms, bathrooms::text, sqft,
                price_aed::text, transaction, rent_period, description, agent_id,
-               furnished, parking_spaces, status
+               furnished, parking_spaces, status, trakheesi_permit
         FROM listings WHERE id = ${listingId}::uuid AND brokerage_id = ${brokerageId}::uuid LIMIT 1`,
   )) as unknown as Array<Record<string, unknown>>;
   const r = rows[0];
@@ -883,6 +884,7 @@ async function loadListingForEdit(
     furnished: Boolean(r.furnished),
     parkingSpaces: r.parking_spaces != null ? Number(r.parking_spaces) : null,
     status: String(r.status),
+    trakheesiPermit: (r.trakheesi_permit as string | null) ?? null,
   };
 }
 
@@ -906,6 +908,7 @@ async function updateListing(
   const furnished = form.get("furnished") === "on" || form.get("furnished") === "1";
   const parkingraw = String(form.get("parking_spaces") ?? "").trim();
   const status = String(form.get("status") ?? "active").trim();
+  const trakheesi = String(form.get("trakheesi_permit") ?? "").trim() || null;
   if (!title || !area || !bedrooms || !priceraw || !transaction)
     return "Title, area, bedrooms, price, and transaction are required.";
   if (!["sale", "rent"].includes(transaction)) return "Transaction must be 'sale' or 'rent'.";
@@ -926,6 +929,7 @@ async function updateListing(
               agent_id = ${agentId ? sql`${agentId}::uuid` : null},
               furnished = ${furnished}, parking_spaces = ${parking},
               status = ${status},
+              trakheesi_permit = ${trakheesi},
               status_changed_at = CASE WHEN status != ${status} THEN now() ELSE status_changed_at END,
               updated_at = now()
           WHERE id = ${listingId}::uuid AND brokerage_id = ${brokerageId}::uuid`,
@@ -954,6 +958,7 @@ async function createListing(
   const agentId = String(form.get("agent_id") ?? "").trim() || null;
   const furnished = form.get("furnished") === "on" || form.get("furnished") === "1";
   const parkingraw = String(form.get("parking_spaces") ?? "").trim();
+  const trakheesi = String(form.get("trakheesi_permit") ?? "").trim() || null;
   if (!title || !area || !bedrooms || !priceraw || !transaction)
     return "Title, area, bedrooms, price, and transaction are required.";
   if (!["sale", "rent"].includes(transaction)) return "Transaction must be 'sale' or 'rent'.";
@@ -966,10 +971,10 @@ async function createListing(
     await db.execute(
       sql`INSERT INTO listings (brokerage_id, title, area, building, bedrooms, bathrooms, sqft,
                                 price_aed, transaction, rent_period, description, agent_id,
-                                furnished, parking_spaces, status)
+                                furnished, parking_spaces, status, trakheesi_permit)
           VALUES (${brokerageId}::uuid, ${title}, ${area}, ${building}, ${bedrooms}, ${bathrooms}, ${sqft},
                   ${price}, ${transaction}, ${transaction === "rent" ? rentPeriod : null}, ${description},
-                  ${agentId ? sql`${agentId}::uuid` : null}, ${furnished}, ${parking}, 'active')`,
+                  ${agentId ? sql`${agentId}::uuid` : null}, ${furnished}, ${parking}, 'active', ${trakheesi})`,
     );
     return null;
   } catch (err) {
@@ -2935,10 +2940,10 @@ async function loadListingsList(
  * Sample CSV inlined as a const so the download endpoint doesn't have to
  * touch disk at request time. Mirrors tools/sample-listings.csv.
  */
-const LISTINGS_IMPORT_TEMPLATE_CSV = `title,area,bedrooms,price_aed,transaction,ref_no,building,bathrooms,sqft,rent_period,agent_email,agent_phone,description,furnished,parking_spaces,listing_url,status
-"Marina Promenade 2BR, high floor",Dubai Marina,2,3500000,sale,DSR-001,Marina Promenade Tower 1,2.5,1450,,layla@dubaiskyrealty.ae,,Stunning view of the marina; floor-to-ceiling windows.,false,1,https://www.bayut.com/listing/12345/,active
-"JLT 1BR fully furnished",Jumeirah Lake Towers,1,90000,rent,DSR-002,Cluster Q,1,720,yearly,pranav@dubaiskyrealty.ae,,Walk to metro; pool + gym.,true,1,,active
-"Downtown Studio with Burj view",Downtown Dubai,studio,1500000,sale,DSR-003,Burj Vista,1,520,,,+971500000003,Direct Burj Khalifa view; investor-grade.,false,0,,active
+const LISTINGS_IMPORT_TEMPLATE_CSV = `title,area,bedrooms,price_aed,transaction,ref_no,building,bathrooms,sqft,rent_period,agent_email,agent_phone,description,furnished,parking_spaces,listing_url,status,trakheesi_permit
+"Marina Promenade 2BR, high floor",Dubai Marina,2,3500000,sale,DSR-001,Marina Promenade Tower 1,2.5,1450,,layla@dubaiskyrealty.ae,,Stunning view of the marina; floor-to-ceiling windows.,false,1,https://www.bayut.com/listing/12345/,active,71-12345-001
+"JLT 1BR fully furnished",Jumeirah Lake Towers,1,90000,rent,DSR-002,Cluster Q,1,720,yearly,pranav@dubaiskyrealty.ae,,Walk to metro; pool + gym.,true,1,,active,71-12345-002
+"Downtown Studio with Burj view",Downtown Dubai,studio,1500000,sale,DSR-003,Burj Vista,1,520,,,+971500000003,Direct Burj Khalifa view; investor-grade.,false,0,,active,71-12345-003
 `;
 
 interface ImportRenderState {
@@ -3012,7 +3017,7 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
   <p class="hint" style="margin: -0.5rem 0 1rem;">
     Upload a CSV with up to <strong>${ROW_LIMIT}</strong> listings.
     Required columns: <code>${required}</code>.
-    Optional: <code>ref_no, building, bathrooms, sqft, rent_period, agent_email, agent_phone, description, furnished, parking_spaces, listing_url, status</code>.
+    Optional: <code>ref_no, building, bathrooms, sqft, rent_period, agent_email, agent_phone, description, furnished, parking_spaces, listing_url, status, trakheesi_permit</code>.
     <a href="/dashboard/${slugEnc}/listings/import-template.csv">Download template</a>.
   </p>
   <div class="form-grid">
@@ -3326,6 +3331,11 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
       <label>Description</label>
       <textarea name="description" placeholder="Two-bedroom apartment with sea view, partial Marina view, vacant on transfer...">${escapeHtml(edit?.description ?? "")}</textarea>
       <div class="hint">The bot uses this when asked for "more details" — keep it factual.</div>
+    </div>
+    <div class="field full">
+      <label>RERA Trakheesi permit</label>
+      <input type="text" name="trakheesi_permit" value="${escapeHtml(edit?.trakheesiPermit ?? "")}" placeholder="71-12345-67890">
+      <div class="hint">Dubai DLD requires this permit number on every property advertisement (including WhatsApp comms). When set, the bot includes it whenever it describes this listing. Leave blank if not yet issued — bot will still show the listing.</div>
     </div>
   </div>
   <div class="form-actions">
