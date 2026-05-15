@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./agent/run": "./src/agent/run.ts",
+    "./agent/agent-actions": "./src/agent/agent-actions.ts",
     "./lib/google-calendar": "./src/lib/google-calendar.ts",
     "./lib/analyse-lead": "./src/lib/analyse-lead.ts"
   },

@@ -570,6 +570,10 @@ export const viewingConfirmations = pgTable(
     escalatedAt: timestamp("escalated_at", { withTimezone: true }),
     escalatedTo: text("escalated_to"),
     timeoutAt: timestamp("timeout_at", { withTimezone: true }).notNull(),
+    // Provider message id (Twilio MessageSid for WA, Slack ts for Slack).
+    // Day 3 of Slack→WA: agent-actions.ts uses this to map agent's
+    // button-tap → viewing_id via OriginalRepliedMessageSid lookup.
+    providerMessageId: text("provider_message_id"),
   },
   (t) => [
     // Partial index used by viewing-timeout cron to find pending confirmations.
@@ -577,6 +581,10 @@ export const viewingConfirmations = pgTable(
       .on(t.timeoutAt)
       .where(sql`${t.respondedAt} IS NULL`),
     check("viewing_confirmations_sent_via_check", sql`${t.sentVia} IN ('slack','whatsapp','both')`),
+    // Used by agent-actions.ts to resolve viewing from OriginalRepliedMessageSid.
+    index("viewing_confirmations_provider_msg_idx")
+      .on(t.providerMessageId)
+      .where(sql`${t.providerMessageId} IS NOT NULL`),
   ],
 );
 

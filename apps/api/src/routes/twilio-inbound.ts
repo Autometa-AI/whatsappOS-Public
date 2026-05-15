@@ -1,5 +1,6 @@
 import { type Database, conversations, leads, messages, sql } from "@whatsappos/db";
 import { type Logger, getEnv } from "@whatsappos/shared";
+import { handleAgentInbound, resolveAgentByPhone } from "@whatsappos/worker/agent/agent-actions";
 import { Hono } from "hono";
 import { verifyTwilioSignature } from "../lib/signature";
 
@@ -94,6 +95,39 @@ export function createTwilioInboundRoute(deps: TwilioInboundRouteDeps): Hono {
       });
       // Empty 204: tells Twilio "received, do not auto-reply." Returning a
       // text body causes the sandbox to deliver it as a message to the lead.
+      return c.body(null, 204);
+    }
+
+    // Day 3 of Slack → WhatsApp transition (locked decision #8): if the
+    // From-phone matches an active agent for this brokerage, route to the
+    // agent-actions handler INSTEAD of the lead agent loop. This is how
+    // agents tap Confirm/Reject/etc. on WhatsApp instead of in Slack.
+    //
+    // We never persist the agent's message into the messages table or
+    // create a conversation — the agent isn't a "lead" and we don't want
+    // their messages showing up in dashboards or leaking into the lead's
+    // conversation context. Pure operator action.
+    const agentRow = await resolveAgentByPhone(deps.db, brokerageId, fromPhone);
+    if (agentRow) {
+      const result = await handleAgentInbound({
+        db: deps.db,
+        log: deps.log,
+        agentId: agentRow.id,
+        agentName: agentRow.name,
+        brokerageId,
+        fromPhone,
+        body,
+        buttonPayload,
+        repliedToMessageSid,
+      });
+      const elapsed = Math.round(performance.now() - start);
+      deps.log.info("twilio inbound agent action", {
+        agent_id: agentRow.id,
+        twilio_sid: messageSid,
+        outcome: result.outcome,
+        target_id: result.targetId,
+        elapsed_ms: elapsed,
+      });
       return c.body(null, 204);
     }
 
