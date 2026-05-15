@@ -14,6 +14,8 @@ export interface DescribeImageArgs {
 export interface DescribeImageResult {
   description: string;
   matchedListingId: string | null;
+  /** Token usage from the Sonnet vision call; caller records cost. */
+  usage: { inputTokens: number; outputTokens: number; model: string };
 }
 
 /**
@@ -88,6 +90,11 @@ ${listingsBlock}`;
 
   const block = response.content.find((c) => c.type === "text");
   const raw = block && block.type === "text" ? block.text.trim() : "";
+  const usage = {
+    inputTokens: response.usage?.input_tokens ?? 0,
+    outputTokens: response.usage?.output_tokens ?? 0,
+    model: env.ANTHROPIC_MODEL_BRAIN,
+  };
   try {
     const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");
     const parsed = JSON.parse(cleaned) as {
@@ -100,8 +107,9 @@ ${listingsBlock}`;
         typeof parsed.matched_listing_id === "string" && parsed.matched_listing_id.length > 0
           ? parsed.matched_listing_id
           : null,
+      usage,
     };
   } catch {
-    return { description: raw || "(no description)", matchedListingId: null };
+    return { description: raw || "(no description)", matchedListingId: null, usage };
   }
 }

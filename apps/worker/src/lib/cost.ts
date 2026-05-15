@@ -69,6 +69,39 @@ export async function recordAnthropicCost(
   });
 }
 
+/** OpenAI Whisper standard pricing as of mid-2026 (USD per audio minute). */
+const WHISPER_USD_PER_MINUTE = 0.006;
+
+export interface RecordWhisperCostArgs {
+  brokerageId: string;
+  conversationId: string;
+  durationSeconds: number;
+}
+
+/**
+ * Inserts a cost_tracking row for one Whisper transcription. Counts toward
+ * the same conversation totals as Anthropic so H2 can see spam-by-voice-note.
+ * Writes to whisper_* columns (separate from anthropic_*) and folds the
+ * USD into total_estimated_usd so H1 picks it up.
+ */
+export async function recordWhisperCost(
+  db: Database,
+  args: RecordWhisperCostArgs,
+): Promise<void> {
+  const minutes = args.durationSeconds / 60;
+  const usd = minutes * WHISPER_USD_PER_MINUTE;
+  const now = new Date();
+  await db.insert(costTracking).values({
+    brokerageId: args.brokerageId,
+    conversationId: args.conversationId,
+    date: now.toISOString().slice(0, 10),
+    hour: now.getUTCHours(),
+    whisperMinutes: minutes.toFixed(2),
+    whisperEstimatedUsd: usd.toFixed(4),
+    totalEstimatedUsd: usd.toFixed(4),
+  });
+}
+
 /**
  * H1 wrapper: returns the result of check_daily_anthropic_spend_cap for the
  * brokerage. Call before every Anthropic invocation in the agent loop.
