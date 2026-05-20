@@ -10,7 +10,7 @@
  * the dashboard; they need to be a member of a brokerage.
  */
 
-import { type Database, sql } from "@whatsappos/db";
+import type { Database } from "@whatsappos/db";
 import type { Logger } from "@whatsappos/shared";
 import { type Context, Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
@@ -50,7 +50,9 @@ export function createLoginRoute(deps: LoginRouteDeps): Hono {
 
   route.post("/login", async (c) => {
     const form = await c.req.formData();
-    const email = String(form.get("email") ?? "").trim().toLowerCase();
+    const email = String(form.get("email") ?? "")
+      .trim()
+      .toLowerCase();
     const password = String(form.get("password") ?? "");
     const next = String(form.get("next") ?? "").trim();
 
@@ -58,13 +60,14 @@ export function createLoginRoute(deps: LoginRouteDeps): Hono {
       return c.redirect(`/login?error=${encodeURIComponent("Email and password required")}`, 303);
     }
 
-    let session;
+    let session: Awaited<ReturnType<typeof signInWithPassword>>;
     try {
       session = await signInWithPassword(email, password);
     } catch (err) {
-      const msg = err instanceof AuthError && err.status === 400
-        ? "Wrong email or password."
-        : "Sign-in failed. Try again in a moment.";
+      const msg =
+        err instanceof AuthError && err.status === 400
+          ? "Wrong email or password."
+          : "Sign-in failed. Try again in a moment.";
       deps.log.warn("login failed", {
         email,
         status: err instanceof AuthError ? err.status : undefined,
@@ -124,9 +127,7 @@ interface LoginPageProps {
 }
 
 function loginPage({ error, next }: LoginPageProps) {
-  const errorHtml = error
-    ? html`<div class="error" role="alert">${error}</div>`
-    : "";
+  const errorHtml = error ? html`<div class="error" role="alert">${error}</div>` : "";
   return html`<!doctype html>
 <html lang="en">
 <head>

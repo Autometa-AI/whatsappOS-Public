@@ -1,11 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  decryptSecret,
-  decryptSecretAllowLegacy,
-  encryptSecret,
-  isEncrypted,
-} from "../src/crypto";
+import { decryptSecret, decryptSecretAllowLegacy, encryptSecret, isEncrypted } from "../src/crypto";
 
 const FAKE_KEY = randomBytes(32).toString("base64");
 
@@ -18,7 +13,7 @@ describe("crypto / encryptSecret + decryptSecret", () => {
   });
 
   afterEach(() => {
-    if (originalKey === undefined) delete process.env.OAUTH_ENCRYPTION_KEY;
+    if (originalKey === undefined) process.env.OAUTH_ENCRYPTION_KEY = undefined;
     else process.env.OAUTH_ENCRYPTION_KEY = originalKey;
   });
 
@@ -68,7 +63,7 @@ describe("crypto / encryptSecret + decryptSecret", () => {
   });
 
   it("rejects when key env var is missing", () => {
-    delete process.env.OAUTH_ENCRYPTION_KEY;
+    process.env.OAUTH_ENCRYPTION_KEY = undefined;
     expect(() => encryptSecret("x")).toThrow(/OAUTH_ENCRYPTION_KEY/);
   });
 

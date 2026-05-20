@@ -125,9 +125,7 @@ function callbackSuccessHtml(slug: string): string {
 }
 
 function callbackErrorHtml(reason: string): string {
-  const safe = reason.replace(/[<>&]/g, (c) =>
-    c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&amp;",
-  );
+  const safe = reason.replace(/[<>&]/g, (c) => (c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&amp;"));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Calendar connection failed</title>

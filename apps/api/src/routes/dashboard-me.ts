@@ -17,7 +17,7 @@ import { type Database, sql } from "@whatsappos/db";
 import type { Logger } from "@whatsappos/shared";
 import { Hono } from "hono";
 import type { BrokerageMembership } from "../lib/auth";
-import { type DashboardEnv } from "../lib/auth-middleware";
+import type { DashboardEnv } from "../lib/auth-middleware";
 
 export interface MeRouteDeps {
   db: Database;
@@ -70,12 +70,8 @@ export function createDashboardMeRoute(deps: MeRouteDeps): Hono<DashboardEnv> {
     }
 
     const linkedAgent = await loadLinkedAgent(deps.db, user.brokerageId, user.userId);
-    const myLeads = linkedAgent
-      ? await loadMyLeads(deps.db, linkedAgent.agentId, 20)
-      : [];
-    const myViewings = linkedAgent
-      ? await loadMyViewingsToday(deps.db, linkedAgent.agentId)
-      : [];
+    const myLeads = linkedAgent ? await loadMyLeads(deps.db, linkedAgent.agentId, 20) : [];
+    const myViewings = linkedAgent ? await loadMyViewingsToday(deps.db, linkedAgent.agentId) : [];
 
     return c.html(mePage(user, linkedAgent, myLeads, myViewings));
   });
@@ -257,11 +253,13 @@ function mePage(
     </div>
     <h1>${greeting}${linked ? `, ${escapeHtml(linked.name.split(" ")[0] ?? firstName)}` : ""}</h1>
     <p class="lede">
-      ${user.role === "observer"
-        ? "You have read-only access. Use the overview to see brokerage metrics."
-        : linked
-          ? "Here's what's on your plate today."
-          : "Your account isn't linked to an agent profile yet."}
+      ${
+        user.role === "observer"
+          ? "You have read-only access. Use the overview to see brokerage metrics."
+          : linked
+            ? "Here's what's on your plate today."
+            : "Your account isn't linked to an agent profile yet."
+      }
       <span class="role-pill">${user.role}</span>
     </p>
 
@@ -371,8 +369,17 @@ function greetingFor(d: Date): string {
 function formatViewingTime(iso: string): string {
   try {
     const d = new Date(iso);
-    const day = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Asia/Dubai" });
-    const t = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dubai" });
+    const day = d.toLocaleDateString("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      timeZone: "Asia/Dubai",
+    });
+    const t = d.toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Asia/Dubai",
+    });
     return `${day} · ${t}`;
   } catch {
     return iso.slice(0, 16).replace("T", " ");
@@ -395,5 +402,9 @@ function formatRelative(iso: string): string {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }

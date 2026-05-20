@@ -288,7 +288,8 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     const error = await updateSettings(deps.db, brok.id, form);
     if (error) {
       const data = await loadSettings(deps.db, slug);
-      return c.html(settingsHtml(data!, isDevMode(c.req.raw), error, null), 400);
+      if (!data) return c.notFound();
+      return c.html(settingsHtml(data, isDevMode(c.req.raw), error, null), 400);
     }
     return c.redirect(`/dashboard/${encodeURIComponent(slug)}/settings?ok=settings-saved`, 303);
   });
@@ -454,7 +455,8 @@ export function createDashboardRoute(deps: DashboardRouteDeps): Hono<DashboardEn
     const error = await updateEoi(deps.db, brok.id, id, form);
     if (error) {
       const data = await loadEoiList(deps.db, slug, "");
-      return c.html(eoiListHtml(data!, isDevMode(c.req.raw), null, error), 400);
+      if (!data) return c.notFound();
+      return c.html(eoiListHtml(data, isDevMode(c.req.raw), null, error), 400);
     }
     return c.redirect(`/dashboard/${encodeURIComponent(slug)}/eois?ok=eoi-updated`, 303);
   });
@@ -1334,7 +1336,8 @@ async function loadSummary(
     leadsStaleOver1h: Number(liveRows[0]?.leads_stale ?? 0),
     pastViewingsNeedingOutcome: pastViewingsRows.map((r) => ({
       id: String(r.id),
-      scheduledAt: r.scheduled_at instanceof Date ? r.scheduled_at.toISOString() : String(r.scheduled_at),
+      scheduledAt:
+        r.scheduled_at instanceof Date ? r.scheduled_at.toISOString() : String(r.scheduled_at),
       leadName: (r.lead_name as string | null) ?? null,
       leadPhone: String(r.lead_phone),
       listingTitle: String(r.listing_title),
@@ -2152,7 +2155,7 @@ function renderAvatar(name: string | null | undefined, sizePx = 32): string {
       .split(/\s+/)
       .filter(Boolean)
       .slice(0, 2)
-      .map((p) => p[0]!.toUpperCase())
+      .map((p) => p[0]?.toUpperCase())
       .join("") || "?";
   const palette = ["#0B4A3A", "#2E7D5B", "#D4623E", "#3E4855", "#8A94A2", "#0E1116"];
   let hash = 0;
@@ -2948,8 +2951,7 @@ function agentsHtml(
   const body =
     d.rows.length === 0
       ? searchBar + empty
-      : searchBar +
-        `<div class="card" style="padding: 0;">
+      : `${searchBar}<div class="card" style="padding: 0;">
         <table>
           <thead><tr>
             <th style="padding-left: 1rem;">Name</th><th>Languages</th><th>Listings</th><th>Slack ID</th><th>Status</th><th style="padding-right: 1rem;"></th>
@@ -3265,8 +3267,7 @@ function listingsHtml(
   const body =
     d.rows.length === 0
       ? searchBar + empty
-      : searchBar +
-        `<div class="card" style="padding: 0;">
+      : `${searchBar}<div class="card" style="padding: 0;">
         <table>
           <thead><tr>
             <th style="padding-left: 1rem;">Title</th><th>Area</th><th>Beds</th><th>Price</th><th>Type</th><th>Agent</th><th style="padding-right: 1rem;"></th>
@@ -3502,7 +3503,7 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
     brokerageName: brok.name,
     slug: brok.slug,
     active: "listings-new",
-    title: isEdit ? `Edit listing` : "Add listing",
+    title: isEdit ? "Edit listing" : "Add listing",
     crumb: isEdit ? `Inventory · Edit · ${edit.title}` : "Inventory · New",
     body,
     aiPaused: brok.aiPaused,
@@ -3613,23 +3614,26 @@ ${error ? `<div class="form-error">${escapeHtml(error)}</div>` : ""}
     </div>
   </div>
 
-  <h2 class="section">Operator notifications (where Slack alerts &amp; viewing-confirm DMs go)</h2>
+  <h2 class="section">Operator notifications (viewing-confirm DMs &amp; admin alerts)</h2>
   <p class="hint" style="margin: -0.5rem 0 0.75rem;">
     Routes the 4 operator notification flows: viewing-confirm DMs to agents,
     lead escalation alerts, PII deletion approvals, broker admin alerts.
-    WhatsApp is the new default per design decision #8 (Dubai brokers live in
-    WhatsApp, not Slack). Existing brokerages stayed on <code>slack</code> after
-    the migration; flip to <code>whatsapp</code> once the broker confirms
-    they're ready, or use <code>both</code> for a transition window.
+    WhatsApp is the only supported channel per design decision #8 (Dubai brokers
+    live in WhatsApp, not Slack). Slack support is deprecated and removed from
+    new brokerage settings; legacy rows still set to <code>slack</code> /
+    <code>both</code> will display a deprecation banner.
   </p>
   <div class="form-grid">
     <div class="field">
       <label>Notification channel</label>
       <select name="notification_channel">
-        <option value="slack" ${sel("slack", d.notificationChannel)}>Slack only</option>
-        <option value="whatsapp" ${sel("whatsapp", d.notificationChannel)}>WhatsApp only</option>
-        <option value="both" ${sel("both", d.notificationChannel)}>Both (transition mode)</option>
+        <option value="whatsapp" ${sel("whatsapp", d.notificationChannel)}>WhatsApp (default)</option>
         <option value="none" ${sel("none", d.notificationChannel)}>None (test envs)</option>
+        ${
+          d.notificationChannel === "slack" || d.notificationChannel === "both"
+            ? `<option value="${d.notificationChannel}" selected disabled>${d.notificationChannel} (legacy, deprecated &mdash; pick WhatsApp)</option>`
+            : ""
+        }
       </select>
       <div class="hint">
         WhatsApp routes to the broker's phone for admin alerts and to each
@@ -4119,8 +4123,7 @@ function offPlanListHtml(
   const body =
     d.rows.length === 0
       ? searchBar + empty
-      : searchBar +
-        `<div class="card" style="padding: 0;">
+      : `${searchBar}<div class="card" style="padding: 0;">
         <table>
           <thead><tr>
             <th style="padding-left: 1rem;">Project</th>
@@ -4302,7 +4305,14 @@ interface EoiListData {
   aiPaused: boolean;
   reraPermit: string | null;
   filterStatus: string;
-  counts: { all: number; collected: number; submitted: number; confirmed: number; rejected: number; withdrawn: number };
+  counts: {
+    all: number;
+    collected: number;
+    submitted: number;
+    confirmed: number;
+    rejected: number;
+    withdrawn: number;
+  };
   rows: Array<{
     id: string;
     leadName: string | null;
@@ -4335,7 +4345,12 @@ async function loadEoiList(
     rera_permit: string | null;
   }>(
     sql`SELECT id, name, ai_paused, rera_permit FROM brokerages WHERE slug = ${slug} LIMIT 1`,
-  )) as unknown as Array<{ id: string; name: string; ai_paused: boolean; rera_permit: string | null }>;
+  )) as unknown as Array<{
+    id: string;
+    name: string;
+    ai_paused: boolean;
+    rera_permit: string | null;
+  }>;
   const brok = brokRows[0];
   if (!brok) return null;
 
@@ -4407,7 +4422,9 @@ async function loadEoiList(
       notes: (r.notes as string | null) ?? null,
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
       submittedAt:
-        r.submitted_at instanceof Date ? r.submitted_at.toISOString() : (r.submitted_at as string | null) ?? null,
+        r.submitted_at instanceof Date
+          ? r.submitted_at.toISOString()
+          : ((r.submitted_at as string | null) ?? null),
     })),
   };
 }
@@ -4426,7 +4443,8 @@ async function updateEoi(
   if (!allowed.has(status)) return "Invalid status.";
   // submitted_at is set on the FIRST flip to status='submitted' and never
   // again — so the broker can see when the EOI actually went out.
-  const setSubmittedAt = status === "submitted" ? sql`COALESCE(submitted_at, now())` : sql`submitted_at`;
+  const setSubmittedAt =
+    status === "submitted" ? sql`COALESCE(submitted_at, now())` : sql`submitted_at`;
   try {
     await db.execute(
       sql`UPDATE expressions_of_interest
@@ -4443,7 +4461,11 @@ async function updateEoi(
   }
 }
 
-async function buildEoiCsv(db: Database, slug: string, filterStatus: string): Promise<string | null> {
+async function buildEoiCsv(
+  db: Database,
+  slug: string,
+  filterStatus: string,
+): Promise<string | null> {
   const data = await loadEoiList(db, slug, filterStatus);
   if (!data) return null;
   // Headers match what a Dubai developer's launch team typically wants.
@@ -4467,7 +4489,7 @@ async function buildEoiCsv(db: Database, slug: string, filterStatus: string): Pr
     "created_at",
     "submitted_at",
   ];
-  const escape = (v: string | number | boolean | null): string => {
+  const csvEscape = (v: string | number | boolean | null): string => {
     if (v === null || v === undefined) return "";
     const s = String(v);
     if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
@@ -4477,23 +4499,23 @@ async function buildEoiCsv(db: Database, slug: string, filterStatus: string): Pr
   for (const r of data.rows) {
     lines.push(
       [
-        escape(r.id),
-        escape(r.leadName),
-        escape(r.leadPhone),
-        escape(r.email),
-        escape(r.nationality),
-        escape(r.projectName),
-        escape(r.developer),
-        escape(r.preferredUnitType),
-        escape(r.preferredFloorPref),
-        escape(r.budgetMax),
-        escape(data.reraPermit),
-        escape(r.status),
-        escape(r.emiratesIdCollected),
-        escape(r.passportCollected),
-        escape(r.notes),
-        escape(r.createdAt),
-        escape(r.submittedAt),
+        csvEscape(r.id),
+        csvEscape(r.leadName),
+        csvEscape(r.leadPhone),
+        csvEscape(r.email),
+        csvEscape(r.nationality),
+        csvEscape(r.projectName),
+        csvEscape(r.developer),
+        csvEscape(r.preferredUnitType),
+        csvEscape(r.preferredFloorPref),
+        csvEscape(r.budgetMax),
+        csvEscape(data.reraPermit),
+        csvEscape(r.status),
+        csvEscape(r.emiratesIdCollected),
+        csvEscape(r.passportCollected),
+        csvEscape(r.notes),
+        csvEscape(r.createdAt),
+        csvEscape(r.submittedAt),
       ].join(","),
     );
   }
@@ -4510,10 +4532,7 @@ function eoiListHtml(
   const tab = (val: string, label: string) => {
     const active = d.filterStatus === val;
     const href = `/dashboard/${slugEnc}/eois${val === "all" ? "" : `?status=${val}`}`;
-    const count =
-      val === "all"
-        ? d.counts.all
-        : d.counts[val as keyof typeof d.counts] ?? 0;
+    const count = val === "all" ? d.counts.all : (d.counts[val as keyof typeof d.counts] ?? 0);
     return `<a href="${href}" class="${active ? "filter-tab active" : "filter-tab"}">${label} <span style="opacity: 0.7;">${count}</span></a>`;
   };
   const statusBadge = (s: string) => {

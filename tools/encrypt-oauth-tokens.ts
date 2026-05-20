@@ -14,14 +14,16 @@
  * legacy fallback path for this deployment.
  */
 
-import { createDb, brokerages, sql } from "@whatsappos/db";
+import { brokerages, createDb, sql } from "@whatsappos/db";
 import { encryptSecret, getEnv, isEncrypted } from "@whatsappos/shared";
 
 async function main(): Promise<void> {
   const env = getEnv();
   if (!process.env.OAUTH_ENCRYPTION_KEY) {
     console.error("OAUTH_ENCRYPTION_KEY required. Generate with:");
-    console.error("  node -e 'console.log(require(\"crypto\").randomBytes(32).toString(\"base64\"))'");
+    console.error(
+      '  node -e \'console.log(require("crypto").randomBytes(32).toString("base64"))\'',
+    );
     process.exit(1);
   }
   const db = createDb({ connectionString: env.DATABASE_URL, max: 2 });

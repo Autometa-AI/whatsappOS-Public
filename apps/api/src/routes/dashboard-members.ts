@@ -53,7 +53,8 @@ export function createDashboardMembersRoute(deps: MembersRouteDeps): Hono<Dashbo
   route.get("/dashboard/:slug/members", async (c) => {
     const user = c.get("user");
     const slug = c.req.param("slug");
-    if (slug !== user.brokerageSlug) return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
+    if (slug !== user.brokerageSlug)
+      return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
     const flash = c.req.query("ok") ?? c.req.query("error") ?? "";
     const flashKind = c.req.query("error") ? "error" : c.req.query("ok") ? "ok" : "";
     const members = await listBrokerageMembers(deps.db, user.brokerageId);
@@ -63,9 +64,12 @@ export function createDashboardMembersRoute(deps: MembersRouteDeps): Hono<Dashbo
   route.post("/dashboard/:slug/members", async (c) => {
     const user = c.get("user");
     const slug = c.req.param("slug");
-    if (slug !== user.brokerageSlug) return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
+    if (slug !== user.brokerageSlug)
+      return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
     const form = await c.req.formData();
-    const email = String(form.get("email") ?? "").trim().toLowerCase();
+    const email = String(form.get("email") ?? "")
+      .trim()
+      .toLowerCase();
     const role = String(form.get("role") ?? "agent") as "admin" | "agent" | "observer";
 
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
@@ -87,10 +91,9 @@ export function createDashboardMembersRoute(deps: MembersRouteDeps): Hono<Dashbo
         if (existing) {
           userId = existing.id;
         } else {
-          const msg =
-            err.message.includes("email_address_invalid")
-              ? `${email} isn't a valid email (Supabase rejected the domain). Use a real address.`
-              : "Could not invite — user lookup failed.";
+          const msg = err.message.includes("email_address_invalid")
+            ? `${email} isn't a valid email (Supabase rejected the domain). Use a real address.`
+            : "Could not invite — user lookup failed.";
           deps.log.warn("invite 4xx, no existing user", { email, err: err.message });
           return c.redirect(membersUrl(slug, { error: msg }), 303);
         }
@@ -122,7 +125,13 @@ export function createDashboardMembersRoute(deps: MembersRouteDeps): Hono<Dashbo
       linked_agent_id: linkedAgentId,
     });
 
-    deps.log.info("member invited", { brokerageId: user.brokerageId, email, role, userId, linkedAgentId });
+    deps.log.info("member invited", {
+      brokerageId: user.brokerageId,
+      email,
+      role,
+      userId,
+      linkedAgentId,
+    });
     return c.redirect(membersUrl(slug, { ok: `Invited ${email} as ${role}.` }), 303);
   });
 
@@ -130,7 +139,8 @@ export function createDashboardMembersRoute(deps: MembersRouteDeps): Hono<Dashbo
     const user = c.get("user");
     const slug = c.req.param("slug");
     const membershipId = c.req.param("id");
-    if (slug !== user.brokerageSlug) return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
+    if (slug !== user.brokerageSlug)
+      return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
     const form = await c.req.formData();
     const newRole = String(form.get("role") ?? "") as "admin" | "agent" | "observer";
 
@@ -174,7 +184,8 @@ export function createDashboardMembersRoute(deps: MembersRouteDeps): Hono<Dashbo
     const user = c.get("user");
     const slug = c.req.param("slug");
     const membershipId = c.req.param("id");
-    if (slug !== user.brokerageSlug) return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
+    if (slug !== user.brokerageSlug)
+      return c.redirect(`/dashboard/${encodeURIComponent(user.brokerageSlug)}/members`, 303);
 
     const members = await listBrokerageMembers(deps.db, user.brokerageId);
     const target = members.find((m) => m.membershipId === membershipId);
@@ -242,9 +253,7 @@ function membersPage(
   const flashHtml = flash.flash
     ? `<div class="flash ${flash.flashKind === "error" ? "flash-error" : "flash-ok"}">${escapeHtml(flash.flash)}</div>`
     : "";
-  const rows = members
-    .map((m) => renderMemberRow(m, user, slugEnc))
-    .join("");
+  const rows = members.map((m) => renderMemberRow(m, user, slugEnc)).join("");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -335,21 +344,27 @@ function membersPage(
 
     <div class="card">
       <h2>Current members (${members.length})</h2>
-      ${members.length === 0
-        ? `<div class="empty">No members yet. Invite someone above.</div>`
-        : `<table>
+      ${
+        members.length === 0
+          ? `<div class="empty">No members yet. Invite someone above.</div>`
+          : `<table>
             <thead>
               <tr><th>Email</th><th>Role</th><th>Joined</th><th></th></tr>
             </thead>
             <tbody>${rows}</tbody>
-          </table>`}
+          </table>`
+      }
     </div>
   </div>
 </body>
 </html>`;
 }
 
-function renderMemberRow(m: BrokerageMemberRow, viewer: BrokerageMembership, slugEnc: string): string {
+function renderMemberRow(
+  m: BrokerageMemberRow,
+  viewer: BrokerageMembership,
+  slugEnc: string,
+): string {
   const isMe = m.userId === viewer.userId;
   const joined = formatDate(m.createdAt);
   const roleBadge = `<span class="role-badge role-${m.role}">${capitalize(m.role)}</span>`;
@@ -390,7 +405,11 @@ function capitalize(s: string): string {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function escapeJs(s: string): string {

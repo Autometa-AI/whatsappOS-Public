@@ -76,7 +76,7 @@ export function buildMessages(args: BuildMessagesArgs): Anthropic.Messages.Messa
   // trailing assistant turns so the array always ends with the user. The
   // stale-inbound check in the worker should normally short-circuit this
   // case, but keep this guard as a safety net.
-  while (collapsed.length > 0 && collapsed[collapsed.length - 1]!.role === "assistant") {
+  while (collapsed.length > 0 && collapsed[collapsed.length - 1]?.role === "assistant") {
     collapsed.pop();
   }
   return collapsed;

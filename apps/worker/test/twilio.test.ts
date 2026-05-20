@@ -133,7 +133,7 @@ describe("sendWhatsAppTwoPhase", () => {
     expect(calledParams?.mediaUrl).toEqual(["https://example.com/brochure.pdf"]);
     expect(calledParams?.to).toBe("whatsapp:+971500000000");
 
-    const insertCall = db.calls.find((c) => c.kind === "insert");
+    const insertCall = db.calls.find((c: { kind: string }) => c.kind === "insert");
     const values = insertCall?.values as {
       body: string;
       mediaUrls: string[] | null;
@@ -173,12 +173,15 @@ describe("sendWhatsAppTwoPhase", () => {
       expect(twilioCalled).toBe(false);
       expect(out.twilioSid).toMatch(/^chat-dev-out-/);
     } finally {
-      if (prev === undefined) delete process.env.CHAT_DEV_MODE;
+      if (prev === undefined) process.env.CHAT_DEV_MODE = undefined;
       else process.env.CHAT_DEV_MODE = prev;
     }
 
-    const insertCall = db.calls.find((c) => c.kind === "insert");
-    const values = insertCall?.values as { mediaUrls: string[] | null; mediaFilename: string | null };
+    const insertCall = db.calls.find((c: { kind: string }) => c.kind === "insert");
+    const values = insertCall?.values as {
+      mediaUrls: string[] | null;
+      mediaFilename: string | null;
+    };
     expect(values.mediaUrls).toEqual(["https://example.com/x.pdf"]);
     expect(values.mediaFilename).toBe("x.pdf");
   });

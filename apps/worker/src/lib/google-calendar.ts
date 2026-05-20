@@ -216,8 +216,8 @@ interface ComputeArgs {
  */
 export function computeFreeSlots(args: ComputeArgs): FreeSlot[] {
   const out: FreeSlot[] = [];
-  const [startH, startM] = args.startHHMM.split(":").map(Number);
-  const [endH, endM] = args.endHHMM.split(":").map(Number);
+  const [startH = 10, startM = 0] = args.startHHMM.split(":").map(Number);
+  const [endH = 20, endM = 0] = args.endHHMM.split(":").map(Number);
 
   for (let d = 0; d < args.days && out.length < args.maxSlots; d++) {
     const dayStart = new Date(args.now);
@@ -230,8 +230,22 @@ export function computeFreeSlots(args: ComputeArgs): FreeSlot[] {
     if (!args.businessDays.includes(dayOfWeek)) continue;
 
     // Build a Date in the brokerage's local time at startH:startM.
-    let cursor = parseLocalTime({ y: localParts.y, mo: localParts.mo, d: localParts.d, h: startH, m: startM, tz: args.timezone });
-    const dayEnd = parseLocalTime({ y: localParts.y, mo: localParts.mo, d: localParts.d, h: endH, m: endM, tz: args.timezone });
+    let cursor = parseLocalTime({
+      y: localParts.y,
+      mo: localParts.mo,
+      d: localParts.d,
+      h: startH,
+      m: startM,
+      tz: args.timezone,
+    });
+    const dayEnd = parseLocalTime({
+      y: localParts.y,
+      mo: localParts.mo,
+      d: localParts.d,
+      h: endH,
+      m: endM,
+      tz: args.timezone,
+    });
 
     // Minimum lead time: don't propose slots that start within the next 4 hours
     // — agents need time to confirm and travel. Without this, the bot might
@@ -239,7 +253,10 @@ export function computeFreeSlots(args: ComputeArgs): FreeSlot[] {
     const MIN_LEAD_TIME_MS = 4 * 60 * 60 * 1000;
     const earliestAcceptable = args.now.getTime() + MIN_LEAD_TIME_MS;
 
-    while (cursor.getTime() + args.slotMinutes * 60 * 1000 <= dayEnd.getTime() && out.length < args.maxSlots) {
+    while (
+      cursor.getTime() + args.slotMinutes * 60 * 1000 <= dayEnd.getTime() &&
+      out.length < args.maxSlots
+    ) {
       const slotEnd = new Date(cursor.getTime() + args.slotMinutes * 60 * 1000);
       // Skip past slots, slots within minimum lead time, and slots overlapping busy intervals.
       if (cursor.getTime() < earliestAcceptable) {
@@ -281,7 +298,14 @@ function formatDateInTz(d: Date, tz: string): { y: number; mo: number; d: number
  * Approximates by computing the UTC offset for that date in that tz, then
  * subtracting it. Accurate enough for hour-aligned slot generation.
  */
-function parseLocalTime(args: { y: number; mo: number; d: number; h: number; m: number; tz: string }): Date {
+function parseLocalTime(args: {
+  y: number;
+  mo: number;
+  d: number;
+  h: number;
+  m: number;
+  tz: string;
+}): Date {
   // Build naive UTC date for the wall-clock time, then adjust by the tz offset.
   const utcGuess = new Date(Date.UTC(args.y, args.mo - 1, args.d, args.h, args.m, 0));
   const offsetMin = tzOffsetMinutes(utcGuess, args.tz);

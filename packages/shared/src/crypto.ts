@@ -33,7 +33,7 @@ function loadKey(): Buffer {
   const raw = process.env.OAUTH_ENCRYPTION_KEY;
   if (!raw) {
     throw new Error(
-      "OAUTH_ENCRYPTION_KEY env var required. Generate with: node -e 'console.log(require(\"crypto\").randomBytes(32).toString(\"base64\"))'",
+      'OAUTH_ENCRYPTION_KEY env var required. Generate with: node -e \'console.log(require("crypto").randomBytes(32).toString("base64"))\'',
     );
   }
   const key = Buffer.from(raw, "base64");

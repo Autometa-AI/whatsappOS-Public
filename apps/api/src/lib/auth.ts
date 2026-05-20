@@ -224,7 +224,9 @@ export async function inviteUser(email: string): Promise<InviteUserResult> {
  * (user already exists) and we want to add them to a new brokerage.
  * Returns null if no match.
  */
-export async function findUserByEmail(email: string): Promise<{ id: string; email: string } | null> {
+export async function findUserByEmail(
+  email: string,
+): Promise<{ id: string; email: string } | null> {
   const env = getEnv();
   // Admin listUsers supports filter by email via querystring.
   const url = `${env.SUPABASE_URL}/auth/v1/admin/users?email=${encodeURIComponent(email)}`;

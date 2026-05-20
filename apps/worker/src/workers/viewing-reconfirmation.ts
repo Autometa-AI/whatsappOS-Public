@@ -89,8 +89,7 @@ async function runOnce(db: Database, log: Logger): Promise<void> {
         AND NOT b.ai_paused
       LIMIT 50
     `,
-    updateSql: (id) =>
-      sql`UPDATE viewings SET reminder_24h_sent_at = now() WHERE id = ${id}::uuid`,
+    updateSql: (id) => sql`UPDATE viewings SET reminder_24h_sent_at = now() WHERE id = ${id}::uuid`,
     contentSidEnvKey: "TWILIO_CONTENT_SID_VIEWING_REMINDER_24H",
     formatTime: (d, tz) =>
       d.toLocaleString("en-GB", {
@@ -129,8 +128,7 @@ async function runOnce(db: Database, log: Logger): Promise<void> {
         AND NOT b.ai_paused
       LIMIT 50
     `,
-    updateSql: (id) =>
-      sql`UPDATE viewings SET reminder_2h_sent_at = now() WHERE id = ${id}::uuid`,
+    updateSql: (id) => sql`UPDATE viewings SET reminder_2h_sent_at = now() WHERE id = ${id}::uuid`,
     contentSidEnvKey: "TWILIO_CONTENT_SID_VIEWING_REMINDER_2H",
     formatTime: (d, tz) =>
       d.toLocaleString("en-GB", {
@@ -162,10 +160,13 @@ async function runTier(db: Database, log: Logger, cfg: TierConfig): Promise<void
   if (rows.length === 0) return;
 
   if (!sid) {
-    log.warn(`viewing-reconfirmation: ${cfg.tier} template SID missing — skipping ${rows.length} reminders`, {
-      env_var: cfg.contentSidEnvKey,
-      viewing_ids: rows.map((r) => r.viewing_id),
-    });
+    log.warn(
+      `viewing-reconfirmation: ${cfg.tier} template SID missing — skipping ${rows.length} reminders`,
+      {
+        env_var: cfg.contentSidEnvKey,
+        viewing_ids: rows.map((r) => r.viewing_id),
+      },
+    );
     return;
   }
 

@@ -9,7 +9,7 @@
  */
 
 import type { Database } from "@whatsappos/db";
-import type { Context, MiddlewareHandler } from "hono";
+import type { MiddlewareHandler } from "hono";
 import type { BrokerageMembership } from "./auth";
 import { getCurrentUser } from "./auth";
 
@@ -132,9 +132,7 @@ export function homePathForRole(user: BrokerageMembership): string {
 function forbiddenPage(user: BrokerageMembership, allowed: Role[]): string {
   const home = homePathForRole(user);
   const roleLabel = user.role.charAt(0).toUpperCase() + user.role.slice(1);
-  const allowedLabel = allowed
-    .map((r) => r.charAt(0).toUpperCase() + r.slice(1))
-    .join(" or ");
+  const allowedLabel = allowed.map((r) => r.charAt(0).toUpperCase() + r.slice(1)).join(" or ");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -166,5 +164,9 @@ function forbiddenPage(user: BrokerageMembership, allowed: Role[]): string {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }

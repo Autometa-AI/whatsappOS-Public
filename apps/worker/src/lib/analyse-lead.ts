@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { type Database, leads, sql } from "@whatsappos/db";
+import { type Database, sql } from "@whatsappos/db";
 import { type Logger, getEnv } from "@whatsappos/shared";
 
 /**
@@ -62,7 +62,7 @@ interface ConvMessage {
 export async function analyseLead(args: AnalyseLeadArgs): Promise<AnalyseLeadResult> {
   const env = getEnv();
 
-  const leadRows = (await args.db.execute<LeadRecord>(
+  const leadRows = (await args.db.execute(
     sql`SELECT name, phone, area_preference, bedrooms, budget_min::text, budget_max::text,
                timeline, financing, qualification_status, preferred_language, source,
                escalated, opted_out,
@@ -72,7 +72,7 @@ export async function analyseLead(args: AnalyseLeadArgs): Promise<AnalyseLeadRes
   const lead = leadRows[0];
   if (!lead) throw new Error("lead_not_found");
 
-  const msgRows = (await args.db.execute<ConvMessage>(
+  const msgRows = (await args.db.execute(
     sql`SELECT m.direction, m.body, m.body_anonymized, m.sent_at::text
         FROM messages m
         INNER JOIN conversations c ON c.id = m.conversation_id
@@ -108,8 +108,8 @@ export async function analyseLead(args: AnalyseLeadArgs): Promise<AnalyseLeadRes
   if (lead.timeline) profileLines.push(`Timeline: ${lead.timeline}`);
   if (lead.financing) profileLines.push(`Financing: ${lead.financing}`);
   profileLines.push(`Qualification: ${lead.qualification_status}`);
-  if (lead.escalated) profileLines.push(`Currently escalated to human: yes`);
-  if (lead.opted_out) profileLines.push(`Opted out: yes`);
+  if (lead.escalated) profileLines.push("Currently escalated to human: yes");
+  if (lead.opted_out) profileLines.push("Opted out: yes");
   if (lead.preferred_language) profileLines.push(`Language: ${lead.preferred_language}`);
   if (lead.source) profileLines.push(`Source: ${lead.source}`);
 

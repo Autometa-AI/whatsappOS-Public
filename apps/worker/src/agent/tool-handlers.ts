@@ -432,7 +432,9 @@ export const TOOL_HANDLERS: Record<string, ToolHandler> = {
     const bedrooms = String(raw.bedrooms ?? "").trim();
     const timeline = String(raw.timeline ?? "").trim();
     const financing = String(raw.financing ?? "").trim();
-    const intentRaw = String(raw.intent ?? "").trim().toLowerCase();
+    const intentRaw = String(raw.intent ?? "")
+      .trim()
+      .toLowerCase();
     const intent: "invest" | "live_in" | "flip" | "unspecified" | null =
       intentRaw === "invest" || intentRaw === "live_in" || intentRaw === "flip"
         ? intentRaw
@@ -1213,6 +1215,7 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     const variables: Record<string, string> = {};
     const actions: Array<{ id: string; title: string; description?: string }> = [];
     for (let i = 0; i < dates.length; i++) {
+      // biome-ignore lint/style/noNonNullAssertion: i is bounded by dates.length
       const [iso, info] = dates[i]!;
       const title = info.label.slice(0, 24);
       const desc = `${info.count} slot${info.count === 1 ? "" : "s"}`.slice(0, 72);
@@ -1221,9 +1224,7 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
       variables[`${i + 1}desc`] = desc;
       actions.push({ id: iso, title, description: desc });
     }
-    const snapshot =
-      `Which date works for the viewing? Available: ` +
-      dates.map(([, info]) => info.label).join(", ");
+    const snapshot = `Which date works for the viewing? Available: ${dates.map(([, info]) => info.label).join(", ")}`;
 
     return sendPickerTemplate(ctx, {
       contentSid: sid,
@@ -1278,6 +1279,7 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
     const variables: Record<string, string> = { date_label: dateLabel.slice(0, 50) };
     const actions: Array<{ id: string; title: string; description?: string }> = [];
     for (let i = 0; i < times.length; i++) {
+      // biome-ignore lint/style/noNonNullAssertion: i is bounded by times.length
       const slot = times[i]!;
       const timeLabel = new Date(slot.startIso)
         .toLocaleTimeString("en-GB", {
@@ -1292,18 +1294,16 @@ const PICKER_HANDLERS: Record<string, ToolHandler> = {
       variables[`${i + 1}desc`] = "60 min";
       actions.push({ id: slot.startIso, title: timeLabel, description: "60 min" });
     }
-    const snapshot =
-      `Which time works on ${dateLabel}? Available: ` +
-      times
-        .map((s) =>
-          new Date(s.startIso).toLocaleTimeString("en-GB", {
-            timeZone: timezone,
-            hour: "numeric",
-            minute: "2-digit",
-            hour12: true,
-          }),
-        )
-        .join(", ");
+    const snapshot = `Which time works on ${dateLabel}? Available: ${times
+      .map((s) =>
+        new Date(s.startIso).toLocaleTimeString("en-GB", {
+          timeZone: timezone,
+          hour: "numeric",
+          minute: "2-digit",
+          hour12: true,
+        }),
+      )
+      .join(", ")}`;
 
     return sendPickerTemplate(ctx, {
       contentSid: sid,

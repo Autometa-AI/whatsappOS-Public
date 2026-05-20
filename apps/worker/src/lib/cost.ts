@@ -84,10 +84,7 @@ export interface RecordWhisperCostArgs {
  * Writes to whisper_* columns (separate from anthropic_*) and folds the
  * USD into total_estimated_usd so H1 picks it up.
  */
-export async function recordWhisperCost(
-  db: Database,
-  args: RecordWhisperCostArgs,
-): Promise<void> {
+export async function recordWhisperCost(db: Database, args: RecordWhisperCostArgs): Promise<void> {
   const minutes = args.durationSeconds / 60;
   const usd = minutes * WHISPER_USD_PER_MINUTE;
   const now = new Date();

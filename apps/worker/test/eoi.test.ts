@@ -35,8 +35,7 @@ function fakeDb(opts: FakeDbOptions) {
   return {
     select: vi.fn(() => {
       selectCallCount++;
-      const rows =
-        selectCallCount === 1 ? (opts.projectRows ?? []) : (opts.leadRows ?? []);
+      const rows = selectCallCount === 1 ? (opts.projectRows ?? []) : (opts.leadRows ?? []);
       return {
         from: vi.fn(() => ({
           where: vi.fn(() => ({
@@ -53,8 +52,9 @@ function fakeDb(opts: FakeDbOptions) {
   } as unknown as Parameters<typeof callCaptureEoi>[1];
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: test mock — we don't need to model
-// the full AgentContext shape just to exercise capture_eoi's input validation.
+// Test mock — we don't need to model the full AgentContext shape just to
+// exercise capture_eoi's input validation.
+// biome-ignore lint/suspicious/noExplicitAny: see comment above
 const baseCtx = (db: unknown): any => ({
   db,
   agentContext: {

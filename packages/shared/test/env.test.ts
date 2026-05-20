@@ -5,6 +5,7 @@ const baseEnv = {
   DATABASE_URL: "postgres://u:p@h:5432/db",
   SUPABASE_URL: "https://abc.supabase.co",
   SUPABASE_SERVICE_ROLE_KEY: "eyJabc",
+  SUPABASE_ANON_KEY: "eyJanon",
   ANTHROPIC_API_KEY: "sk-ant-x",
   TWILIO_ACCOUNT_SID: "ACx",
   TWILIO_AUTH_TOKEN: "tok",

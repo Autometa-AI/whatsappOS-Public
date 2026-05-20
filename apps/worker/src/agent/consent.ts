@@ -48,9 +48,7 @@ export interface HandleConsentGateArgs {
  * Maps a welcome_menu button payload to the consent classifier's
  * outcome. IDs come from tools/setup-twilio-content.ts.
  */
-function consentChoiceFromButton(
-  payload: string | null,
-): "ai" | "human" | "stop" | null {
+function consentChoiceFromButton(payload: string | null): "ai" | "human" | "stop" | null {
   switch (payload) {
     case "start_ai":
       return "ai";
@@ -96,8 +94,7 @@ export async function handleConsentGate(args: HandleConsentGateArgs): Promise<Co
     // Phase 2: if the lead TAPPED a quick-reply button on the welcome menu,
     // skip the Haiku classifier and route directly. Buttons are unambiguous.
     const buttonChoice = consentChoiceFromButton(interactive?.buttonPayload ?? null);
-    const choice =
-      buttonChoice ?? (await classifyConsent(inboundBody, { log })).choice;
+    const choice = buttonChoice ?? (await classifyConsent(inboundBody, { log })).choice;
     log.info("consent gate: classified", {
       conversation_id: ctx.conversationId,
       choice,

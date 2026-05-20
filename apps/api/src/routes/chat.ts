@@ -166,9 +166,7 @@ type HistoryRow = Record<string, unknown> & {
   body_anonymized: boolean;
   sent_at: Date | string;
   status: string;
-  interactive_actions:
-    | Array<{ id: string; title: string; description?: string }>
-    | null;
+  interactive_actions: Array<{ id: string; title: string; description?: string }> | null;
   // Outbound media sends (off-plan brochure PDFs etc.) populate
   // media_urls (single-element array) + media_filename. The chat UI
   // renders an 📎 attachment link inside the agent bubble below the
@@ -280,7 +278,9 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
       // pills. Click → POST /send with hidden buttonPayload, dispatched
       // through the agent loop exactly like a real Twilio button tap.
       const actionsHtml =
-        m.direction === "outbound" && Array.isArray(m.interactive_actions) && m.interactive_actions.length > 0
+        m.direction === "outbound" &&
+        Array.isArray(m.interactive_actions) &&
+        m.interactive_actions.length > 0
           ? `<div class="actions">${m.interactive_actions
               .map(
                 (a) =>
@@ -288,7 +288,9 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
                     <input type="hidden" name="button_payload" value="${escapeHtml(a.id)}">
                     <input type="hidden" name="body" value="${escapeHtml(a.title)}">
                     <button type="submit" class="action-btn">${escapeHtml(a.title)}${
-                      a.description ? `<span class="action-desc">${escapeHtml(a.description)}</span>` : ""
+                      a.description
+                        ? `<span class="action-desc">${escapeHtml(a.description)}</span>`
+                        : ""
                     }</button>
                   </form>`,
               )
@@ -313,7 +315,8 @@ function chatThreadHtml(phone: string, history: HistoryRow[]): string {
   const transcriptHeader = `Conversation: ${phone}\nExported: ${new Date().toISOString()}\n${"-".repeat(40)}\n`;
   const transcriptBody = history
     .map((m) => {
-      const role = m.direction === "inbound" ? "user " : m.direction === "outbound" ? "agent" : "sys  ";
+      const role =
+        m.direction === "inbound" ? "user " : m.direction === "outbound" ? "agent" : "sys  ";
       const body = m.body_anonymized ? "(deleted)" : m.body;
       return `[${fmtTime(m.sent_at)}] ${role} · ${m.status}: ${body}`;
     })

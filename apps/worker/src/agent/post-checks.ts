@@ -56,7 +56,7 @@ export interface PostCheckArgs {
 
 export function runPostChecks(args: PostCheckArgs): PostCheckResult {
   const { ctx, body, toolListings, log } = args;
-  const now = args.now ?? new Date();
+  const _now = args.now ?? new Date();
 
   const groundedListingIds = new Set<string>(toolListings.map((l) => l.id));
 
@@ -169,6 +169,10 @@ function parsePriceToken(token: string): number | null {
   return Math.round(base);
 }
 
+// biome-ignore lint/correctness/noUnusedVariables: after-hours stamp was removed
+// per Sai's preference (2026-05-15) but the helper is kept around in case we
+// want to re-enable per-brokerage. The `business_hours` config and
+// `after_hours_stamp` template still exist in the DB for the same reason.
 function appendAfterHoursStamp(ctx: AgentContext, now: Date): string | null {
   // Convert to brokerage-local time using Intl, then compare with HH:MM business
   // hours strings. We accept TZ parsing failures by just returning null.

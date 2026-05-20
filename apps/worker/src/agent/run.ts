@@ -295,12 +295,14 @@ The lead has not seen the welcome menu. Open your reply with one short line: ide
           // Cache the system prompt for 5min — same prompt across every
           // conversation in this brokerage, so we get a ~10x reduction in
           // input cost after the first call within the cache window.
+          // cache_control isn't in the SDK's TextBlockParam type yet but is
+          // supported by the API. Cast through unknown to preserve runtime.
           system: [
             {
               type: "text",
               text: systemPrompt,
               cache_control: { type: "ephemeral" },
-            },
+            } as unknown as Anthropic.Messages.TextBlockParam,
           ],
           tools: TOOLS,
           messages: convMessages,

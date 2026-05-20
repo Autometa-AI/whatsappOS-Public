@@ -118,11 +118,13 @@ export async function sendWhatsAppTwoPhase(
 
   // Resolve the unified content payload. Old call sites that pass `body`
   // directly still work. New ones pass `content`.
-  const content: SendContent = args.content ?? (args.body !== undefined
-    ? { kind: "text", body: args.body }
-    : (() => {
-        throw new Error("sendWhatsAppTwoPhase: must pass `body` or `content`");
-      })());
+  const content: SendContent =
+    args.content ??
+    (args.body !== undefined
+      ? { kind: "text", body: args.body }
+      : (() => {
+          throw new Error("sendWhatsAppTwoPhase: must pass `body` or `content`");
+        })());
 
   // Body to STORE in the messages row. For text sends, that's the body
   // itself. For interactive sends, the rendered snapshot. For media sends,
@@ -140,8 +142,7 @@ export async function sendWhatsAppTwoPhase(
     content.kind === "interactive" && content.actions ? content.actions : null;
 
   const mediaUrlsForStorage = content.kind === "media" ? [content.mediaUrl] : null;
-  const mediaFilenameForStorage =
-    content.kind === "media" ? content.mediaFilename ?? null : null;
+  const mediaFilenameForStorage = content.kind === "media" ? (content.mediaFilename ?? null) : null;
 
   const [inserted] = await db
     .insert(messages)
