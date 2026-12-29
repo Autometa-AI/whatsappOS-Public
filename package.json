@@ -2,7 +2,7 @@
   "name": "whatsapp-os",
   "version": "0.1.0",
   "private": true,
-  "description": "Autometa AI WhatsApp Lead OS — Pilot 1 monorepo",
+  "description": "WhatsApp AI lead agent for real estate brokerages",
   "workspaces": ["apps/*", "packages/*", "tools"],
   "scripts": {
     "dev:api": "bun --hot run apps/api/src/index.ts",

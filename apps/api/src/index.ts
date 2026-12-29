@@ -14,11 +14,9 @@ import { healthRoute } from "./routes/health";
 import { createLoginRoute } from "./routes/login";
 import { createOAuthGoogleRoute } from "./routes/oauth-google";
 import { createPortalInboundRoute } from "./routes/portal-inbound";
-import { projectExplainerRoute } from "./routes/project-explainer";
 import { createPwaRoute } from "./routes/pwa";
 import { createSlackActionRoute } from "./routes/slack-action";
 import { createSlackCommandsRoute } from "./routes/slack-commands";
-import { statusRoute } from "./routes/status";
 import { createTwilioInboundRoute } from "./routes/twilio-inbound";
 
 const env = getEnv();
@@ -65,8 +63,6 @@ export function buildApp(opts: { inboundQueue?: Queue; portalInboundQueue?: Queu
     honoLogger((message) => log.debug(message)),
   );
   app.route("/", healthRoute);
-  app.route("/", statusRoute);
-  app.route("/", projectExplainerRoute);
   app.route(
     "/",
     createTwilioInboundRoute({
