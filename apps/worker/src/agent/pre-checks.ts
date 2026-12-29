@@ -12,10 +12,11 @@ import {
   classifyNegotiation,
   classifySpam,
 } from "./classifiers";
+import { isOptOut } from "./opt-out";
 
 /**
  * The 9-step pre-check chain per product-design.md §2:
- *   1. STOP keyword (regex)
+ *   1. STOP request (see opt-out.ts)
  *   2. opted_out flag
  *   3. ai_paused flag
  *   4. spam classifier (Haiku)
@@ -31,9 +32,6 @@ import {
  * First match wins; subsequent steps are skipped. The result tells the
  * orchestrator whether to short-circuit and which template to send (if any).
  */
-
-// English/Arabic/Hindi opt-out keywords. Match as whole words (case-insensitive).
-const STOP_REGEX = /\b(stop|unsubscribe|opt[\s-]?out|cancel|توقف|إلغاء|بند|बंद|रोको)\b/i;
 
 // HUMAN keywords across English/Arabic/Hindi. The escalation match is
 // "anchor + intent" — both must be present. This prevents false positives
@@ -132,7 +130,7 @@ export async function runPreChecks(args: PreChecksArgs): Promise<PreCheckResult>
   const { ctx, inboundBody, db, log } = args;
 
   // Step 1: STOP keyword
-  if (STOP_REGEX.test(inboundBody)) {
+  if (isOptOut(inboundBody)) {
     await markOptedOut(db, ctx.leadId, "stop_keyword");
     log.info("pre-check stop keyword", { conversation_id: ctx.conversationId });
     return { shortCircuit: true, reason: "stop", replyTemplateKey: "opt_out_ack" };

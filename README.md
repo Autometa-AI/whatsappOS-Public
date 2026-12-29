@@ -21,7 +21,7 @@ flowchart LR
 
 ## Design decisions
 
-- **Opt-out comes first.** The STOP check runs before anything else.
+- **Opt-out comes first.** The STOP check runs before anything else, in English, Arabic and Hindi. It looks for a real request to stop, so "cancel my viewing" does not unsubscribe anyone.
 - **The agent cannot book.** It proposes a viewing, and a person confirms it.
 - **Prices are checked.** A reply is blocked if a price or size is not in the listing data.
 - **Spending is capped.** There is a daily limit per brokerage and an hourly limit per conversation.
@@ -57,7 +57,7 @@ Running the full system needs your own accounts for the services in `.env.exampl
 
 ## About this copy
 
-This is the public copy of a private project. The commit dates and authorship are the originals from May 2026. Before publishing I removed business documents and internal pages, and replaced a phone number and a few account identifiers throughout the history. Some code comments still refer to those private documents. The brokerage, agents and leads are made-up demo data.
+This is the public copy of a private project. The commits from May 2026 keep their original dates and authorship. Later commits are the public README and small fixes. Before publishing I removed business documents and internal pages, and replaced a phone number and a few account identifiers throughout the history. Some code comments still refer to those private documents. The brokerage, agents and leads are made-up demo data.
 
 I designed the system and wrote it with AI coding tools, mainly Claude Code. The commits show this.
 
